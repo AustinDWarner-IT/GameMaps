@@ -79,13 +79,18 @@ class SettingsActivity : ThemedScreen() {
         val m = card()
         toggle(m, "Show traffic$noKey", Settings.traffic); divider(m)
         toggle(m, "3D driving view", Settings.drivingView, "Tilts and zooms in on your arrow while navigating"); divider(m)
+        toggle(m, "Close-up at turns & exits", Settings.junctionView, "Drops to a low, vehicle-level view as you reach a turn or exit"); divider(m)
+        toggle(m, "3D buildings", Settings.buildings3d, "Shows buildings in 3D when zoomed in"); divider(m)
         toggle(m, "North up", Settings.northUp, "Off = map turns with you"); divider(m)
         toggle(m, "Auto-zoom with speed", Settings.autoZoom)
 
         header("Car screen")
         val c = card()
         toggle(c, "Keep map clear of turn card", Settings.carClearOfCard, "Centers the map in the uncovered area"); divider(c)
-        toggle(c, "Arrow near bottom", Settings.carArrowLow, "See more road ahead")
+        toggle(c, "Arrow near bottom", Settings.carArrowLow, "See more road ahead"); divider(c)
+        row(c, "Arrow position: ${Settings.carCenterLabel()}", "Tap to cycle. Use this if the map looks off-center on your car's screen", icon = "↔") {
+            Settings.cycleCarCenter(); render(animate = false)
+        }
 
         header("Phone")
         val ph = card()

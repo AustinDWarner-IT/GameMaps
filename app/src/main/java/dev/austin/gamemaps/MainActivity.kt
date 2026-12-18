@@ -442,8 +442,8 @@ class MainActivity : ComponentActivity() {
             GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0, theme.accent, 0),
         )
         findViewById<TextView>(R.id.arrival_name).apply {
-            text = trip.destination ?: ""
-            visibility = if (trip.destination.isNullOrBlank()) View.GONE else View.VISIBLE
+            text = "Arrived at " + (trip.destination ?: "your destination")
+            visibility = View.VISIBLE
             typeface = face; setTextColor(h.text); setShadowLayer(6 * dp, 0f, 1 * dp, shadow)
         }
         val mins = (trip.durationMs / 60_000).toInt()
@@ -465,6 +465,7 @@ class MainActivity : ComponentActivity() {
 
         // Entrance: band fades in, title punches in, the accent line sweeps open, stats follow.
         card.animate().cancel()
+        card.bringToFront() // above the Android Auto guidance card too
         card.alpha = 0f; card.visibility = View.VISIBLE
         card.animate().alpha(1f).setDuration(300).start()
         title.scaleX = 1.5f; title.scaleY = 1.5f; title.alpha = 0f
@@ -480,7 +481,7 @@ class MainActivity : ComponentActivity() {
             v.animate().alpha(1f).translationY(0f).setStartDelay(560L + i * 140).setDuration(360).start()
         }
         card.removeCallbacks(dismissArrivalRunnable)
-        card.postDelayed(dismissArrivalRunnable, 7000)
+        card.postDelayed(dismissArrivalRunnable, 15_000)
     }
 
     /** Fade the card away and end the finished route. */
@@ -693,10 +694,13 @@ class MainActivity : ComponentActivity() {
         val routing = NavState.route.value != null && pickingFor == null
         val items = mutableListOf<Item>()
         pickingFor?.let { items += Item.Header("SET ${it.uppercase()}") }
+        val asStop = addingStop && NavState.route.value != null
+        if (asStop) items += Item.Header("+  ADD A STOP", onClose = { stopStopSearch(); closePanel() })
         if (places.isEmpty()) {
             if (query.trim().length >= 3) items += Item.Hint("No matches for \"${query.trim()}\"")
         } else places.forEachIndexed { i, p ->
-            items += Item.Row(p, onTap = { pick(p) }, stopChip = routing, top = i == 0)
+            items += if (asStop) Item.Row(p, onTap = { addStop(p) }, top = i == 0)
+            else Item.Row(p, onTap = { pick(p) }, stopChip = routing, top = i == 0)
         }
         showPanel(items)
     }
@@ -765,27 +769,61 @@ class MainActivity : ComponentActivity() {
     private var alongCategory: String? = null
     private var alongResults: List<Place> = emptyList()
 
+    /** Typing in the search bar adds a stop instead of changing the destination. */
+    private var addingStop = false
+
     private fun showStopPanel() {
         val items = mutableListOf<Item>(Item.Header("+  ADD A STOP", onClose = { alongCategory = null; closePanel() }))
-        items += Item.Chips(stopCategories.map { c ->
-            Item.Chip(c, strong = c == alongCategory) { searchAlong(c) }
-        })
-        NavState.stops.value.firstOrNull()?.let { next ->
-            items += Item.Chips(listOf(Item.Chip("Skip ${next.name}") {
-                lifecycleScope.launch {
-                    try { NavState.skipStop(); banner("Skipped ${next.name}") } catch (e: Exception) { banner(e.message ?: "Couldn't skip") }
-                    showStopPanel()
-                }
-            }))
-        }
+        items += Item.Chips(listOf(Item.Chip("🔍  Search any place", strong = true) { startStopSearch() }) +
+            stopCategories.map { c -> Item.Chip(c, strong = c == alongCategory) { searchAlong(c) } })
         when {
-            alongCategory == null -> items += Item.Hint("Pick one, or type any place in the search bar")
+            alongCategory == null -> {}
             alongResults.isEmpty() -> items += Item.Hint("Looking along your route…")
             else -> alongResults.take(4).forEachIndexed { i, p ->
                 items += Item.Row(p, onTap = { addStop(p) }, top = i == 0)
             }
         }
+        // Your stops, in the order you'll make them: move them around, remove one, or make one the end.
+        val stops = NavState.stops.value
+        if (stops.isNotEmpty()) {
+            items += Item.Header("YOUR STOPS, IN ORDER")
+            stops.forEachIndexed { i, p ->
+                val chips = mutableListOf(Item.Chip("${i + 1}.  ${p.name}", strong = true) {})
+                if (i > 0) chips += Item.Chip("↑ Earlier") { editStops("Moved ${p.name} earlier") { NavState.moveStop(i, -1) } }
+                if (i < stops.lastIndex) chips += Item.Chip("↓ Later") { editStops("Moved ${p.name} later") { NavState.moveStop(i, +1) } }
+                chips += Item.Chip("⚑ Go here last") { editStops("${p.name} is now the destination") { NavState.makeFinal(i) } }
+                chips += Item.Chip("✕ Remove") { editStops("Removed ${p.name}") { NavState.removeStop(i) } }
+                items += Item.Chips(chips)
+            }
+            items += Item.Hint("Then ${NavState.destinationName ?: "your destination"}")
+        }
         showPanel(items)
+    }
+
+    /** Run a stop change (it re-routes), report it, and refresh the panel. */
+    private fun editStops(done: String, change: suspend () -> Unit) {
+        lifecycleScope.launch {
+            try { change(); banner(done) } catch (e: Exception) { banner(e.message ?: "Couldn't change stops") }
+            if (panelOpen) showStopPanel()
+        }
+    }
+
+    /** Search bar in "add a stop" mode: results add a stop when tapped. */
+    private fun startStopSearch() {
+        addingStop = true
+        alongCategory = null
+        val search = findViewById<EditText>(R.id.search)
+        search.hint = "Search for a stop"
+        search.requestFocus()
+        getSystemService(InputMethodManager::class.java).showSoftInput(search, 0)
+        showPanel(listOf(Item.Header("+  ADD A STOP", onClose = { stopStopSearch(); closePanel() }),
+            Item.Hint("Type a place, address or chain")))
+    }
+
+    private fun stopStopSearch() {
+        if (!addingStop) return
+        addingStop = false
+        findViewById<EditText>(R.id.search).hint = "Where to?"
     }
 
     private fun searchAlong(category: String) {
@@ -810,6 +848,7 @@ class MainActivity : ComponentActivity() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(search.windowToken, 0)
         settingText = true; search.setText(""); settingText = false
         search.clearFocus()
+        stopStopSearch()
         alongCategory = null
         closePanel()
         lifecycleScope.launch {
@@ -996,6 +1035,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closePanel() {
+        if (!findViewById<EditText>(R.id.search).hasFocus()) stopStopSearch()
         poiOpen = null
         parkedOpen = false
         shownPlaces = emptyList()

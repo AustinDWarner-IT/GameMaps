@@ -72,6 +72,7 @@ object MapStyler {
     private const val ROUTE_SRC = "route-src"
     private const val TRAFFIC_SRC = "traffic-src"
     const val TRAFFIC_LAYER = "traffic"
+    const val BUILDINGS_3D = "buildings-3d"
     /** Style layers holding drivable roads (queried for snap-to-road). */
     val ROAD_LAYERS = arrayOf("road-minor", "road-major", "road-motorway")
     private const val NEARBY_SRC = "nearby-src"
@@ -97,6 +98,7 @@ object MapStyler {
         }
         val density = context.resources.displayMetrics.density
         map.setStyle(Style.Builder().fromJson(json)) { style ->
+            add3dBuildings(context, style, theme)
             if (RouteClient.hasTraffic) addTraffic(style)
             style.addImage("dest", ThemeArt.destination(theme, density))
             style.addImage("parked", ThemeArt.parked(theme, density))
@@ -174,7 +176,34 @@ object MapStyler {
     }
 
     /** Re-apply user options that live in the style (call again when Settings.changed fires). */
+    /** Extruded buildings from OpenMapTiles heights, in the theme's building color, under the labels. */
+    private fun add3dBuildings(context: Context, style: Style, theme: MapTheme) {
+        if (style.getLayer("building") == null) return
+        val base = ThemePalette.of(context, theme).building
+        val wall = android.graphics.Color.rgb(
+            (android.graphics.Color.red(base) * 1.15 + 12).toInt().coerceAtMost(255),
+            (android.graphics.Color.green(base) * 1.15 + 12).toInt().coerceAtMost(255),
+            (android.graphics.Color.blue(base) * 1.15 + 12).toInt().coerceAtMost(255),
+        )
+        val layer = org.maplibre.android.style.layers.FillExtrusionLayer(BUILDINGS_3D, "omt")
+            .withSourceLayer("building")
+            .withProperties(
+                org.maplibre.android.style.layers.PropertyFactory.fillExtrusionColor(wall),
+                org.maplibre.android.style.layers.PropertyFactory.fillExtrusionHeight(
+                    coalesce(get("render_height"), literal(8))),
+                org.maplibre.android.style.layers.PropertyFactory.fillExtrusionBase(
+                    coalesce(get("render_min_height"), literal(0))),
+                org.maplibre.android.style.layers.PropertyFactory.fillExtrusionOpacity(0.85f),
+                visibility(if (Settings.buildings3d.value) Property.VISIBLE else Property.NONE),
+            )
+        layer.minZoom = 15f
+        if (style.getLayer("road-label") != null) style.addLayerBelow(layer, "road-label") else style.addLayer(layer)
+    }
+
     fun applySettings(style: Style) {
+        style.getLayer(BUILDINGS_3D)?.setProperties(
+            visibility(if (Settings.buildings3d.value) Property.VISIBLE else Property.NONE)
+        )
         style.getLayer(TRAFFIC_LAYER)?.setProperties(
             visibility(if (Settings.traffic.value) Property.VISIBLE else Property.NONE)
         )

@@ -62,6 +62,12 @@ class TripScreen(carContext: CarContext) : Screen(carContext) {
                     .build())
             }
         }
+        if (NavState.stops.value.isNotEmpty()) {
+            val n = NavState.stops.value.size
+            items.addItem(Row.Builder().setTitle("Stops ($n)").setBrowsable(true)
+                .addText("Reorder, remove or change the destination")
+                .setOnClickListener { screenManager.push(StopsScreen(carContext)) }.build())
+        }
         items.addItem(Row.Builder().setTitle("Options").setBrowsable(true)
             .setOnClickListener { screenManager.push(OptionsScreen(carContext)) }.build())
         @Suppress("DEPRECATION")
@@ -91,8 +97,11 @@ class EtaConfirmScreen(carContext: CarContext) : Screen(carContext) {
             .setTitle("Text $name?")
             .setHeaderAction(Action.BACK)
             .addAction(Action.Builder().setTitle("Send").setFlags(Action.FLAG_PRIMARY).setOnClickListener {
-                val ok = EtaShare.send(carContext, msg)
-                CarToast.makeText(carContext, if (ok) "Sent to $name" else "Couldn't send", CarToast.LENGTH_LONG).show()
+                val ctx = carContext
+                val tried = EtaShare.send(ctx, msg) { fail ->
+                    CarToast.makeText(ctx, if (fail == null) "Sent to $name" else "Text not sent: $fail", CarToast.LENGTH_LONG).show()
+                }
+                if (!tried) CarToast.makeText(ctx, "Couldn't send. Check texting in Saved places on your phone", CarToast.LENGTH_LONG).show()
                 screenManager.pop()
             }.build())
             .addAction(Action.Builder().setTitle("Cancel").setOnClickListener { screenManager.pop() }.build())

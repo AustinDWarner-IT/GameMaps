@@ -46,6 +46,13 @@ class NavScreen(carContext: CarContext) : Screen(carContext) {
                     }
                 }
                 launch {
+                    // Trip summary on the car screen when you get there.
+                    NavState.arrived.collect { trip ->
+                        screenManager.popToRoot()
+                        screenManager.push(ArrivalScreen(carContext, trip))
+                    }
+                }
+                launch {
                     NavState.alerts.collect {
                         CarToast.makeText(carContext, it, CarToast.LENGTH_LONG).show()
                     }

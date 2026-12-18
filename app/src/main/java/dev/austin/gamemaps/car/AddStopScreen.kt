@@ -49,7 +49,13 @@ class AddStopScreen(carContext: CarContext, private val category: String? = null
                     }
                 }.build())
             }
-            listOf("Gas", "Food", "Coffee", "EV charging", "Parking", "Grocery").take(listLimit(carContext) - 1).forEach { c ->
+            // Typed search for any place (parked only: Android Auto blocks the keyboard while moving).
+            items.addItem(Row.Builder().setTitle("Search any place").setBrowsable(true)
+                .setOnClickListener {
+                    if (NavState.moving.value) CarToast.makeText(carContext, "Search is available when parked", CarToast.LENGTH_SHORT).show()
+                    else screenManager.push(SearchScreen(carContext, forStop = true))
+                }.build())
+            listOf("Gas", "Food", "Coffee", "EV charging", "Parking", "Grocery").take(listLimit(carContext) - 2).forEach { c ->
                 items.addItem(Row.Builder().setTitle(c).setBrowsable(true)
                     .setOnClickListener { screenManager.push(AddStopScreen(carContext, c)) }.build())
             }

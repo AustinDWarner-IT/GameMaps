@@ -80,6 +80,19 @@ object Settings {
     // Car screen
     val carClearOfCard = toggle("car_clear_of_card", true)
     val carArrowLow = toggle("car_arrow_low", true)
+    /** Where the arrow sits across the car screen: "auto" (re-centered on wide screens) or a % shift, -10..10. */
+    val carCenter = choice("car_center", "auto")
+    val carCenterSteps = listOf("auto", "-10", "-5", "0", "5", "10")
+    fun carCenterLabel(v: String = carCenter.value) = when (v) {
+        "auto" -> "Auto (re-centered on wide screens)"
+        "0" -> "Middle of uncovered area"
+        else -> v.toInt().let { if (it < 0) "${-it}% left" else "$it% right" }
+    }
+    fun cycleCarCenter() = carCenter.set(carCenterSteps[(carCenterSteps.indexOf(carCenter.value) + 1) % carCenterSteps.size])
+
+    // 3D buildings from OpenStreetMap heights (zoomed in only), and the close-up "eye level" junction camera.
+    val buildings3d = toggle("buildings_3d", false)
+    val junctionView = toggle("junction_view", true)
 
     // Commute heads-up notifications (times and days live in nav/Commute)
     val commuteMorning = toggle("commute_morning", true)

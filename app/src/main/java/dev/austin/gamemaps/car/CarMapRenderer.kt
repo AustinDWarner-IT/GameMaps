@@ -274,6 +274,19 @@ class CarMapRenderer(
             r = (surfaceW - va.right).toDouble().coerceAtLeast(0.0)
             b = (surfaceH - va.bottom).toDouble().coerceAtLeast(0.0)
         }
+        val shift = Settings.carCenter.value
+        if (surfaceW > 0 && surfaceH > 0) {
+            // Wide dash screens (e.g. GMC/Chevy 2026 with the info panel) leave a big uncovered strip
+            // right of the turn card; centering in it pushes the arrow far right. Pull it back toward
+            // the middle of the whole screen, but never under the card.
+            if (shift == "auto" && surfaceW.toDouble() / surfaceH >= 1.9) {
+                l *= 0.35; r *= 0.35
+            }
+            shift.toIntOrNull()?.takeIf { it != 0 }?.let { pct ->
+                val d = surfaceW * pct / 100.0 * 2   // moving the center by x needs 2x padding
+                if (d > 0) l += d else r += -d
+            }
+        }
         if (Settings.carArrowLow.value) t += (surfaceH - t - b).coerceAtLeast(0.0) * 0.35
         return doubleArrayOf(l, t, r, b)
     }

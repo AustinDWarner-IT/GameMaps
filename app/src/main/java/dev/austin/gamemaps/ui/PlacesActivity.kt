@@ -48,8 +48,31 @@ class PlacesActivity : ThemedScreen() {
     }
 
     private val smsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        banner(if (ok) "Texts will send with one tap" else "OK — texts will open in Messages instead")
+        if (ok) banner("Texts will send with one tap")
+        else if (!shouldShowRequestPermissionRationale(Manifest.permission.SEND_SMS)) smsBlockedHelp()
+        else banner("OK — texts will open in Messages instead")
         render(animate = false)
+    }
+
+    /**
+     * Android (and Samsung on top) treats SMS as a "restricted setting" for apps that didn't come
+     * from an app store, so the request is refused without asking. The fix is a switch in App info.
+     */
+    private fun smsBlockedHelp() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Android blocked texting")
+            .setMessage("Android blocks texting for apps installed outside the Play Store, so it refused without asking.\n\n" +
+                "To allow it:\n1. Tap Open App info below.\n2. Tap ⋮ (top right) › Allow restricted settings, and confirm with your PIN or fingerprint.\n" +
+                "3. Go to Permissions › SMS › Allow.\n4. Come back here.\n\n" +
+                "If you don't see \"Allow restricted settings\", go to Permissions › SMS and tap it once. That makes the option appear.\n\n" +
+                "On Samsung, also check Settings › Security and privacy › Auto Blocker. If it's on, it can block this too.\n\n" +
+                "Until then, texts open in Messages and you tap send.")
+            .setPositiveButton("Open App info") { _, _ ->
+                startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", packageName, null)))
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {

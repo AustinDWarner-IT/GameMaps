@@ -35,7 +35,15 @@ data class TripLive(
 }
 
 /** One finished drive. */
-data class TripSummary(val destination: String?, val durationMs: Long, val distanceM: Double, val topSpeedMs: Double)
+data class TripSummary(
+    val destination: String?, val durationMs: Long, val distanceM: Double, val topSpeedMs: Double,
+    /** When you arrived (0 for trips logged before this was recorded). */
+    val arrivedAtMs: Long = 0L,
+    /** Stops made on the way. */
+    val stops: Int = 0,
+) {
+    val avgSpeedMs: Double get() = if (durationMs > 0) distanceM / (durationMs / 1000.0) else 0.0
+}
 
 /** Lane layout for route points [start, end] (TomTom only). */
 data class LaneSection(val start: Int, val end: Int, val lanes: List<LaneInfo>)

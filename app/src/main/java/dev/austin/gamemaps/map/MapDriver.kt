@@ -104,6 +104,8 @@ class MapDriver(
     private var trailRoute: Any? = null
     private var drivingMode = false
     private var nearTurn = false
+    private var closeUp = false
+    private var closeUpStep: String? = null
     private val density = marker.resources.displayMetrics.density
 
     /** True when the tilted, close driving camera is in use (callers size their padding by it). */
@@ -166,6 +168,12 @@ class MapDriver(
         updateTrail(s, p)
     }
 
+    private fun isJunction(text: String?): Boolean {
+        val t = text?.lowercase() ?: return false
+        if (t.startsWith("arrived") || t.startsWith("continue") || t.startsWith("head ")) return false
+        return JUNCTION.containsMatchIn(t)
+    }
+
     /** Where the follow camera wants to be for pose [p]. */
     private fun target(p: Motion.Pose, smooth: Boolean, dt: Double = 0.0): CameraPosition {
         val routing = NavState.route.value != null
@@ -181,8 +189,25 @@ class MapDriver(
             drivingMode -> interp(mph, doubleArrayOf(0.0, 15.0, 30.0, 45.0, 60.0, 75.0), doubleArrayOf(18.0, 17.6, 17.0, 16.5, 16.0, 15.6))
             else -> interp(mph, doubleArrayOf(0.0, 25.0, 50.0, 70.0), doubleArrayOf(17.0, 16.5, 15.8, 15.4))
         }
-        val zTarget = base + zoomBias() + (if (nearTurn) 0.4 else 0.0)
-        val tTarget = if (drivingMode) 55.0 else 0.0
+        // Close-up at turns and exits (like Apple Maps): drop low behind the vehicle and zoom in
+        // so the ramp or turn reads at road level. Starts ~10 s out (at least 120 m), holds until
+        // the step changes or we're well past the trigger distance.
+        val step = NavState.instruction.value
+        val reach = (p.speed * 10.0).coerceIn(120.0, 450.0)
+        closeUp = drivingMode && routing && Settings.junctionView.value && toTurn != null && isJunction(step) &&
+            if (closeUp && step == closeUpStep) toTurn < reach * 1.3 else toTurn < reach
+        closeUpStep = if (closeUp) step else null
+
+        val zTarget = base + zoomBias() + when {
+            closeUp -> 1.3
+            nearTurn -> 0.4
+            else -> 0.0
+        }
+        val tTarget = when {
+            closeUp -> 60.0 // MapLibre's tilt limit on Android
+            drivingMode -> 55.0
+            else -> 0.0
+        }
         val bTarget = if (Settings.northUp.value) 0.0 else p.heading
 
         if (!smooth || zoom.isNaN()) {
@@ -274,5 +299,6 @@ class MapDriver(
     companion object {
         private val drivers = WeakHashMap<MapLibreMap, MapDriver>()
         fun of(map: MapLibreMap): MapDriver? = drivers[map]
+        private val JUNCTION = Regex("\\b(turn|exit|ramp|keep|merge|fork|u-turn|make a u|roundabout|take)\\b")
     }
 }

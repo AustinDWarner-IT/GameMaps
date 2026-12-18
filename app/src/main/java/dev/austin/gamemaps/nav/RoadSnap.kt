@@ -69,6 +69,9 @@ class Snap(
     val offsetM: Double,
     /** Under or on a multi-level interchange (High Five, Mixmaster…): GPS is unreliable here. */
     val stacked: Boolean,
+    /** Route segment and fraction it snapped to (when [onRoute]), else -1. */
+    val routeIndex: Int = -1,
+    val routeT: Double = 0.0,
 )
 
 /**
@@ -127,7 +130,8 @@ object RoadSnap {
         val stacked = roads.count { it.bridgeLayer >= 2 && it.facility != Facility.MINOR } >= 2
 
         class Cand(val lat: Double, val lon: Double, val bearing: Double, val dist: Double, val diff: Double,
-                   val facility: Facility, val name: String?, val toll: Boolean, val onRoute: Boolean)
+                   val facility: Facility, val name: String?, val toll: Boolean, val onRoute: Boolean,
+                   val ri: Int = -1, val rt: Double = 0.0)
 
         val cands = ArrayList<Cand>()
         val headingKnown = heading != null && speed > 2.0
@@ -147,10 +151,18 @@ object RoadSnap {
         }
 
         if (route != null && route.points.size >= 2) {
-            val f = (routeFrom - 10).coerceAtLeast(0)
+            // The route is driven one way, and it can double back on itself (turnarounds): pick the
+            // leg that points the way you're going, nearest ahead of where you were.
+            val f = (routeFrom - 3).coerceAtLeast(0)
             val t = (routeFrom + 120).coerceAtMost(route.points.size - 1)
-            // The route is driven one way: a match against its direction only.
-            consider(route.points, 1, current ?: Facility.SURFACE, currentName, RoadSnap.current == Facility.TOLL, true, f, t)
+            val p = Geo.projectDirected(loc.latitude, loc.longitude, route.points, f, t, heading, speed)
+            if (p != null && p.distanceM <= MAX_SNAP_M) {
+                val diff = if (heading != null) abs(Geo.angleDiff(heading, p.bearing)) else 0.0
+                if (!headingKnown || diff <= MAX_BEARING_DIFF) {
+                    cands += Cand(p.lat, p.lon, p.bearing, p.distanceM, diff, current ?: Facility.SURFACE,
+                        currentName, current == Facility.TOLL, true, p.index, p.t)
+                }
+            }
         }
         for (r in roads) consider(r.line, r.oneway, r.facility, r.name, r.toll, false)
 
@@ -215,7 +227,7 @@ object RoadSnap {
             currentName = best.name
         }
         return Snap(best.lat, best.lon, best.bearing, current, best.name ?: currentName,
-            best.toll || current == Facility.TOLL, best.onRoute, best.dist, stacked)
+            best.toll || current == Facility.TOLL, best.onRoute, best.dist, stacked, best.ri, best.rt)
     }
 
     private fun roadsNear(loc: Location): List<RoadCandidate> {

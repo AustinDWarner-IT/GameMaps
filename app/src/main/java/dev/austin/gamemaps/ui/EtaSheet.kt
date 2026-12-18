@@ -82,7 +82,11 @@ object EtaSheet {
             row.addView(View(a), LinearLayout.LayoutParams(px(10f), 1))
             row.addView(button(a, if (direct) "Send  ›" else "Open in Messages  ›", true, theme) {
                 val msg = field.text.toString()
-                if (direct && EtaShare.send(a, msg)) onDone("Sent to $name") else EtaShare.compose(a, msg)
+                val tried = direct && EtaShare.send(a, msg) { fail ->
+                    if (fail == null) onDone("Sent to $name")
+                    else { onDone("Text didn't go through ($fail). Opening Messages…"); EtaShare.compose(a, msg) }
+                }
+                if (tried) onDone("Sending to $name…") else EtaShare.compose(a, msg)
                 close()
             })
             sheet.addView(row)

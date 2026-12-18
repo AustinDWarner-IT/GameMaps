@@ -19,6 +19,8 @@ class OptionsScreen(carContext: CarContext) : Screen(carContext) {
     private val options = listOf(
         "Voice guidance" to Settings.voice,
         "3D driving view" to Settings.drivingView,
+        "Close-up at turns & exits" to Settings.junctionView,
+        "3D buildings" to Settings.buildings3d,
         "Keep map clear of turn card" to Settings.carClearOfCard,
         "Arrow near bottom" to Settings.carArrowLow,
         "Show traffic" to Settings.traffic,
@@ -50,7 +52,15 @@ class OptionsScreen(carContext: CarContext) : Screen(carContext) {
                 }
                 .build()
         )
-        options.take((limit - 1).coerceAtLeast(0)).forEach { (title, s) ->
+        // Tap to nudge the arrow left/right, for wide screens where it looks off-center.
+        list.addItem(
+            Row.Builder()
+                .setTitle("Arrow position")
+                .addText(Settings.carCenterLabel())
+                .setOnClickListener { Settings.cycleCarCenter(); invalidate() }
+                .build()
+        )
+        options.take((limit - 2).coerceAtLeast(0)).forEach { (title, s) ->
             list.addItem(
                 Row.Builder()
                     .setTitle(title)
