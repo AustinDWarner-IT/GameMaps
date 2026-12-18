@@ -1,9 +1,14 @@
 package dev.austin.gamemaps.car
 
+import android.text.SpannableString
+import android.text.Spanned
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
+import androidx.car.app.model.Distance
+import androidx.car.app.model.DistanceSpan
+import androidx.car.app.model.DurationSpan
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
@@ -13,7 +18,8 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.Place
-import dev.austin.gamemaps.nav.formatDistance
+import dev.austin.gamemaps.settings.Settings
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -52,7 +58,6 @@ class RoutePreviewScreen(carContext: CarContext, private val place: Place) : Scr
         val fastest = p.routes.first().durationS
         val list = ItemList.Builder()
         p.routes.forEachIndexed { i, r ->
-            val mins = Math.round(r.durationS / 60.0).toInt().coerceAtLeast(1)
             val slower = Math.round((r.durationS - fastest) / 60.0).toInt()
             val tag = when {
                 r.trafficDelayS >= 120 -> "+${Math.round(r.trafficDelayS / 60).toInt()} min traffic"
@@ -60,10 +65,13 @@ class RoutePreviewScreen(carContext: CarContext, private val place: Place) : Scr
                 slower >= 1 -> "+$slower min"
                 else -> null
             }
+            // The route-preview template rejects rows without a real duration or distance
+            // span ("All rows must have either a distance or duration span"), so the time
+            // and distance go in as spans over a placeholder and the host formats them.
             list.addItem(
                 Row.Builder()
-                    .setTitle(listOfNotNull(if (mins < 60) "$mins min" else "${mins / 60} h ${mins % 60} min", tag).joinToString("  ·  "))
-                    .addText(listOfNotNull(formatDistance(r.distanceM), r.via?.let { "via $it" }).joinToString("  ·  "))
+                    .setTitle(spanned(DurationSpan.create(r.durationS.toLong().coerceAtLeast(60)), tag))
+                    .addText(spanned(DistanceSpan.create(carDistance(r.distanceM)), r.via?.let { "via $it" }))
                     .build()
             )
         }
@@ -81,5 +89,29 @@ class RoutePreviewScreen(carContext: CarContext, private val place: Place) : Scr
                     .build()
             )
             .build()
+    }
+}
+
+/** A one-character placeholder carrying [span], then "  ·  [rest]" when there is one. */
+private fun spanned(span: Any, rest: String?): CharSequence {
+    val s = SpannableString(if (rest == null) " " else "   ·  $rest")
+    s.setSpan(span, 0, 1, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
+    return s
+}
+
+/** The same units and rounding as [dev.austin.gamemaps.nav.formatDistance], for the car host. */
+private fun carDistance(meters: Double): Distance {
+    if (Settings.metric.value) {
+        return if (meters < 1000) {
+            Distance.create(((meters / 10).roundToInt() * 10).coerceAtLeast(10).toDouble(), Distance.UNIT_METERS)
+        } else {
+            Distance.create(meters / 1000, Distance.UNIT_KILOMETERS_P1)
+        }
+    }
+    val miles = meters / 1609.344
+    return if (miles < 0.1) {
+        Distance.create(((meters * 3.28084 / 50.0).roundToInt() * 50).coerceAtLeast(50).toDouble(), Distance.UNIT_FEET)
+    } else {
+        Distance.create(miles, Distance.UNIT_MILES_P1)
     }
 }
