@@ -1,0 +1,334 @@
+package dev.austin.gamemaps.map
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Original, code-drawn map art for each theme: POI markers, destination marker, player arrow.
+ * Glyphs are drawn in a unit box (-1..1) so every frame style can reuse them.
+ */
+object ThemeArt {
+
+    /** Marker category -> OpenMapTiles `poi` classes it covers. */
+    val POI_CATEGORIES: Map<String, List<String>> = linkedMapOf(
+        "fuel" to listOf("fuel"),
+        "food" to listOf("restaurant", "fast_food", "cafe", "bakery", "ice_cream"),
+        "bar" to listOf("bar", "beer"),
+        "shop" to listOf("grocery", "shop", "clothing_store", "alcohol_shop"),
+        "hotel" to listOf("lodging"),
+        "bank" to listOf("bank", "atm"),
+        "medical" to listOf("hospital", "pharmacy"),
+        "police" to listOf("police"),
+        "sight" to listOf("museum", "attraction", "monument", "theatre"),
+        "train" to listOf("railway"),
+        "parking" to listOf("parking"),
+    )
+
+    /** City "blip" fill per category. */
+    private val BLIP_COLORS = mapOf(
+        "fuel" to 0xFFF2A541, "food" to 0xFFE85D75, "bar" to 0xFFB65CF0, "shop" to 0xFF3FA9E0,
+        "hotel" to 0xFF6C7CFF, "bank" to 0xFF3DBE7E, "medical" to 0xFFE94B4B, "police" to 0xFF2F6FE8,
+        "sight" to 0xFFE6B422, "train" to 0xFF7D8794, "parking" to 0xFF2F6FE8,
+    ).mapValues { it.value.toInt() }
+
+    fun poiIcons(theme: MapTheme, density: Float): Map<String, Bitmap> =
+        POI_CATEGORIES.keys.associate { "poi-$it" to poiIcon(theme, it, density) }
+
+    private fun poiIcon(theme: MapTheme, cat: String, density: Float): Bitmap {
+        val size = (30 * density).toInt()
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = size / 2f
+        val cy = size / 2f
+        val r = size / 2f - 2 * density
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+        when (theme.iconFrame) {
+            IconFrame.BLIP -> {
+                fill.color = BLIP_COLORS.getValue(cat)
+                c.drawCircle(cx, cy, r, fill)
+                line.color = theme.iconOutline; line.strokeWidth = 1.6f * density
+                c.drawCircle(cx, cy, r, line)
+            }
+            IconFrame.STAMP -> {
+                // Hand-inked stamp: paper disc, heavy outer ring, thin inner ring, slight tilt.
+                c.rotate(-8f, cx, cy)
+                fill.color = theme.iconFill
+                c.drawCircle(cx, cy, r, fill)
+                line.color = theme.iconOutline
+                line.strokeWidth = 2.2f * density
+                c.drawCircle(cx, cy, r - 1f * density, line)
+                line.strokeWidth = 0.8f * density
+                c.drawCircle(cx, cy, r - 3.6f * density, line)
+            }
+            IconFrame.HEX -> {
+                // Neon hexagon: dark glass with a glowing rim.
+                val hex = poly(cx, cy, r, 6, 30f)
+                fill.color = theme.iconFill
+                c.drawPath(hex, fill)
+                line.color = (0x55 shl 24) or (theme.iconOutline and 0xFFFFFF); line.strokeWidth = 4f * density
+                c.drawPath(hex, line)
+                line.color = theme.iconOutline; line.strokeWidth = 1.4f * density
+                c.drawPath(hex, line)
+            }
+            IconFrame.PLATE -> {
+                // Rusted metal plate with bolts.
+                val rect = android.graphics.RectF(cx - r * 0.9f, cy - r * 0.9f, cx + r * 0.9f, cy + r * 0.9f)
+                fill.color = theme.iconFill
+                c.drawRoundRect(rect, 3 * density, 3 * density, fill)
+                line.color = theme.iconOutline; line.strokeWidth = 1.8f * density
+                c.drawRoundRect(rect, 3 * density, 3 * density, line)
+                fill.color = (0xAA shl 24) or (theme.iconOutline and 0xFFFFFF)
+                val b = r * 0.68f
+                for ((bx, by) in listOf(-b to -b, b to -b, -b to b, b to b)) c.drawCircle(cx + bx, cy + by, 1.3f * density, fill)
+            }
+            IconFrame.BRACKET -> {
+                // Target box: dark square with corner brackets.
+                val h = r * 0.88f
+                fill.color = theme.iconFill
+                c.drawRect(cx - h, cy - h, cx + h, cy + h, fill)
+                line.color = theme.iconOutline; line.strokeWidth = 1.8f * density
+                line.strokeCap = Paint.Cap.SQUARE
+                val k = h * 0.45f
+                for (sx in listOf(-1f, 1f)) for (sy in listOf(-1f, 1f)) {
+                    c.drawLine(cx + sx * h, cy + sy * h, cx + sx * (h - k), cy + sy * h, line)
+                    c.drawLine(cx + sx * h, cy + sy * h, cx + sx * h, cy + sy * (h - k), line)
+                }
+            }
+            IconFrame.DIAMOND -> {
+                val d = Path().apply {
+                    moveTo(cx, cy - r); lineTo(cx + r, cy); lineTo(cx, cy + r); lineTo(cx - r, cy); close()
+                }
+                fill.color = theme.iconFill
+                c.drawPath(d, fill)
+                line.color = theme.iconOutline; line.strokeWidth = 1.4f * density
+                c.drawPath(d, line)
+            }
+        }
+        val glyphR = when (theme.iconFrame) {
+            IconFrame.BLIP -> r * 0.58f
+            IconFrame.STAMP -> r * 0.5f
+            IconFrame.DIAMOND -> r * 0.44f
+            IconFrame.HEX -> r * 0.5f
+            IconFrame.PLATE -> r * 0.52f
+            IconFrame.BRACKET -> r * 0.5f
+        }
+        val weight = if (theme.iconFrame == IconFrame.DIAMOND) 1.3f else 1.8f
+        drawGlyph(c, cat, cx, cy, glyphR, theme.iconGlyph, weight * density, theme.hud.serif)
+        return bmp
+    }
+
+    /** Category symbol, centered at (cx, cy) inside radius r. */
+    private fun drawGlyph(c: Canvas, cat: String, cx: Float, cy: Float, r: Float, color: Int, sw: Float, serif: Boolean) {
+        val s = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color; style = Paint.Style.STROKE; strokeWidth = sw
+            strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        }
+        val f = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+        fun x(u: Float) = cx + u * r
+        fun y(v: Float) = cy + v * r
+        fun text(t: String) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color; textAlign = Paint.Align.CENTER; textSize = r * 1.9f
+                typeface = Typeface.create(if (serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val fm = p.fontMetrics
+            c.drawText(t, cx, cy - (fm.ascent + fm.descent) / 2f, p)
+        }
+        when (cat) {
+            "fuel" -> {
+                c.drawRoundRect(RectF(x(-0.6f), y(-0.75f), x(0.2f), y(0.8f)), sw, sw, s)
+                c.drawRect(RectF(x(-0.42f), y(-0.55f), x(0.02f), y(-0.15f)), f)
+                val hose = Path().apply {
+                    moveTo(x(0.2f), y(-0.3f)); lineTo(x(0.55f), y(-0.05f))
+                    lineTo(x(0.55f), y(0.5f)); lineTo(x(0.75f), y(0.5f)); lineTo(x(0.75f), y(-0.45f))
+                }
+                c.drawPath(hose, s)
+            }
+            "food" -> {
+                c.drawLine(x(-0.4f), y(-0.8f), x(-0.4f), y(0.8f), s)
+                for (u in listOf(-0.65f, -0.15f)) c.drawLine(x(u), y(-0.8f), x(u), y(-0.3f), s)
+                c.drawArc(RectF(x(-0.65f), y(-0.55f), x(-0.15f), y(-0.05f)), 0f, 180f, false, s)
+                c.drawLine(x(0.45f), y(-0.1f), x(0.45f), y(0.8f), s)
+                c.drawOval(RectF(x(0.2f), y(-0.8f), x(0.7f), y(0.05f)), f)
+            }
+            "bar" -> {
+                val glass = Path().apply {
+                    moveTo(x(-0.7f), y(-0.65f)); lineTo(x(0.7f), y(-0.65f)); lineTo(x(0f), y(0.1f)); close()
+                }
+                c.drawPath(glass, f)
+                c.drawLine(x(0f), y(0.1f), x(0f), y(0.7f), s)
+                c.drawLine(x(-0.4f), y(0.75f), x(0.4f), y(0.75f), s)
+            }
+            "shop" -> { // shopping cart
+                val cart = Path().apply {
+                    moveTo(x(-0.9f), y(-0.65f)); lineTo(x(-0.62f), y(-0.65f)); lineTo(x(-0.38f), y(0.3f))
+                    lineTo(x(0.58f), y(0.3f)); lineTo(x(0.82f), y(-0.38f)); lineTo(x(-0.52f), y(-0.38f))
+                }
+                c.drawPath(cart, s)
+                c.drawLine(x(-0.45f), y(-0.04f), x(0.7f), y(-0.04f), s)
+                c.drawCircle(x(-0.25f), y(0.65f), r * 0.15f, f)
+                c.drawCircle(x(0.48f), y(0.65f), r * 0.15f, f)
+            }
+            "hotel" -> {
+                c.drawLine(x(-0.8f), y(-0.55f), x(-0.8f), y(0.7f), s)
+                c.drawRect(RectF(x(-0.8f), y(0.05f), x(0.8f), y(0.4f)), f)
+                c.drawLine(x(0.8f), y(0.05f), x(0.8f), y(0.7f), s)
+                c.drawCircle(x(-0.45f), y(-0.2f), r * 0.2f, f)
+                c.drawRoundRect(RectF(x(-0.15f), y(-0.35f), x(0.8f), y(0.05f)), sw, sw, f)
+            }
+            "bank" -> text("$")
+            "parking" -> text("P")
+            "medical" -> {
+                val w = 0.28f
+                c.drawRect(RectF(x(-w), y(-0.75f), x(w), y(0.75f)), f)
+                c.drawRect(RectF(x(-0.75f), y(-w), x(0.75f), y(w)), f)
+            }
+            "police" -> {
+                val shield = Path().apply {
+                    moveTo(x(0f), y(-0.85f)); lineTo(x(0.7f), y(-0.55f)); lineTo(x(0.6f), y(0.25f))
+                    quadTo(x(0.35f), y(0.65f), x(0f), y(0.85f))
+                    quadTo(x(-0.35f), y(0.65f), x(-0.6f), y(0.25f)); lineTo(x(-0.7f), y(-0.55f)); close()
+                }
+                c.drawPath(shield, s)
+                c.drawCircle(x(0f), y(-0.05f), r * 0.22f, f)
+            }
+            "sight" -> c.drawPath(star(cx, cy, r * 0.9f, r * 0.4f, 5), f)
+            "train" -> {
+                c.drawRoundRect(RectF(x(-0.55f), y(-0.8f), x(0.55f), y(0.45f)), r * 0.25f, r * 0.25f, s)
+                c.drawLine(x(-0.55f), y(-0.2f), x(0.55f), y(-0.2f), s)
+                c.drawCircle(x(-0.28f), y(0.15f), r * 0.1f, f)
+                c.drawCircle(x(0.28f), y(0.15f), r * 0.1f, f)
+                c.drawLine(x(-0.4f), y(0.5f), x(-0.65f), y(0.85f), s)
+                c.drawLine(x(0.4f), y(0.5f), x(0.65f), y(0.85f), s)
+            }
+        }
+    }
+
+    fun star(cx: Float, cy: Float, outer: Float, inner: Float, points: Int, rotDeg: Float = 0f): Path =
+        Path().apply {
+            for (i in 0 until points * 2) {
+                val rad = if (i % 2 == 0) outer else inner
+                val a = Math.toRadians((rotDeg - 90 + i * 180.0 / points)).toFloat()
+                val px = cx + rad * cos(a)
+                val py = cy + rad * sin(a)
+                if (i == 0) moveTo(px, py) else lineTo(px, py)
+            }
+            close()
+        }
+
+    /** Regular polygon path (hexagon, diamond...). */
+    fun poly(cx: Float, cy: Float, r: Float, sides: Int, rotDeg: Float): Path = Path().apply {
+        for (i in 0 until sides) {
+            val a = Math.toRadians(rotDeg + i * 360.0 / sides - 90.0)
+            val x = cx + r * kotlin.math.cos(a).toFloat(); val y = cy + r * kotlin.math.sin(a).toFloat()
+            if (i == 0) moveTo(x, y) else lineTo(x, y)
+        }
+        close()
+    }
+
+    /** Where you're going: purple waypoint blip / inked red X / gold quest marker. */
+    fun destination(theme: MapTheme, density: Float): Bitmap {
+        val size = (44 * density).toInt()
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val m = size / 2f
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        when (theme) {
+            MapTheme.CITY -> {
+                p.color = 0xFF111111.toInt(); c.drawCircle(m, m, m - 2 * density, p)
+                p.color = theme.accent; c.drawCircle(m, m, m - 4.5f * density, p)
+                p.color = 0xFFFFFFFF.toInt()
+                c.drawPath(star(m, m, m * 0.5f, m * 0.22f, 5), p)
+            }
+            MapTheme.FRONTIER -> {
+                p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND
+                val a = m * 0.55f
+                for ((col, w) in listOf(0xFFF3E7C9.toInt() to 9f, 0xFF9B1C17.toInt() to 5.5f)) {
+                    p.color = col; p.strokeWidth = w * density
+                    c.drawLine(m - a, m - a, m + a, m + a, p)
+                    c.drawLine(m + a, m - a * 0.9f, m - a * 1.05f, m + a, p)
+                }
+            }
+            MapTheme.NEON -> {
+                // Glowing diamond with a hot core.
+                val dm = poly(m, m, m * 0.78f, 4, 0f)
+                p.style = Paint.Style.STROKE; p.strokeJoin = Paint.Join.ROUND
+                p.color = 0x55FF4FD8; p.strokeWidth = 8 * density; c.drawPath(dm, p)
+                p.color = theme.accent; p.strokeWidth = 3 * density; c.drawPath(dm, p)
+                p.style = Paint.Style.FILL; p.color = 0xFF3EF2FF.toInt()
+                c.drawCircle(m, m, m * 0.2f, p)
+            }
+            MapTheme.WASTELAND -> {
+                // Hazard triangle with "!".
+                val tri = Path().apply { moveTo(m, m * 0.18f); lineTo(m * 1.84f, m * 1.7f); lineTo(m * 0.16f, m * 1.7f); close() }
+                p.style = Paint.Style.FILL; p.color = theme.accent; c.drawPath(tri, p)
+                p.style = Paint.Style.STROKE; p.strokeWidth = 3 * density; p.strokeJoin = Paint.Join.ROUND
+                p.color = 0xFF1F1710.toInt(); c.drawPath(tri, p)
+                p.style = Paint.Style.FILL
+                c.drawRect(m - 2.2f * density, m * 0.7f, m + 2.2f * density, m * 1.25f, p)
+                c.drawCircle(m, m * 1.45f, 2.6f * density, p)
+            }
+            MapTheme.TACTICAL -> {
+                // Reticle on the objective.
+                p.style = Paint.Style.STROKE; p.color = 0xFF050A06.toInt(); p.strokeWidth = 5 * density
+                c.drawCircle(m, m, m * 0.62f, p)
+                p.color = 0xFFFFD23F.toInt(); p.strokeWidth = 2.4f * density
+                c.drawCircle(m, m, m * 0.62f, p)
+                for (a in 0 until 4) {
+                    c.save(); c.rotate(a * 90f, m, m)
+                    c.drawLine(m, m * 0.08f, m, m * 0.5f, p)
+                    c.restore()
+                }
+                p.style = Paint.Style.FILL; c.drawCircle(m, m, 2.6f * density, p)
+            }
+            MapTheme.NORDIC -> {
+                val tri = Path().apply {
+                    moveTo(m * 0.35f, m * 0.45f); lineTo(m * 1.65f, m * 0.45f); lineTo(m, m * 1.7f); close()
+                }
+                p.color = 0xFF2A2618.toInt(); p.style = Paint.Style.STROKE; p.strokeWidth = 5 * density
+                p.strokeJoin = Paint.Join.MITER
+                c.drawPath(tri, p)
+                p.style = Paint.Style.FILL; p.color = theme.accent
+                c.drawPath(tri, p)
+            }
+        }
+        return bmp
+    }
+
+    /** Player arrow; shape varies a little per theme. */
+    fun playerArrow(theme: MapTheme, density: Float): Bitmap {
+        val s = (26 * density).toInt()
+        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val notch = when (theme) {
+            MapTheme.CITY -> 0.7f      // wide arrow
+            MapTheme.FRONTIER -> 0.62f // slimmer arrowhead
+            MapTheme.NORDIC -> 0.78f   // shallow chevron
+            MapTheme.NEON -> 0.74f
+            MapTheme.WASTELAND -> 0.66f
+            MapTheme.TACTICAL -> 0.8f  // flat chevron
+        }
+        val inset = if (theme == MapTheme.FRONTIER) 0.24f else 0.16f
+        val path = Path().apply {
+            moveTo(s / 2f, s * 0.06f)
+            lineTo(s * (1 - inset), s * 0.9f)
+            lineTo(s / 2f, s * notch)
+            lineTo(s * inset, s * 0.9f)
+            close()
+        }
+        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.arrowFill })
+        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.arrowStroke; style = Paint.Style.STROKE; strokeWidth = 1.6f * density
+            strokeJoin = Paint.Join.ROUND
+        })
+        return bmp
+    }
+}

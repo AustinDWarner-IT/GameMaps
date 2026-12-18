@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- View tags used by HudAnim -->
+    <item name="hud_anim_target" type="id" />
+    <item name="hud_anim_flash" type="id" />
+</resources>

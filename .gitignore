@@ -1,0 +1,23 @@
+# Secrets: your TomTom key lives here (tomtom.key=...)
+local.properties
+*.keystore
+*.jks
+.env*
+
+# Build output and caches
+build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Screenshots from a real phone (show where you are)
+screenshots/

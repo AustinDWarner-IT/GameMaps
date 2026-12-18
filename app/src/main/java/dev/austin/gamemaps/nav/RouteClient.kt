@@ -1,0 +1,281 @@
+package dev.austin.gamemaps.nav
+
+import dev.austin.gamemaps.settings.Settings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.maplibre.geojson.Point
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import kotlin.math.cos
+
+/**
+ * Geocoding: Nominatim (OSM). Routing: OSRM public demo server.
+ * Both are fine for light personal use. If you ever outgrow them,
+ * point ROUTER_BASE at a self-hosted OSRM/Valhalla box.
+ */
+object RouteClient {
+    private const val ROUTER_BASE = "https://router.project-osrm.org"
+    private const val GEOCODER_BASE = "https://nominatim.openstreetmap.org"
+    private const val USER_AGENT = "GameMapsPersonal/0.1 (personal sideload)"
+
+    private fun get(url: String): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.setRequestProperty("User-Agent", USER_AGENT)
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 15_000
+        try {
+            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode} from $url")
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Returns the closest match to [near]: searches ~10 mi around you, then ~35 mi, picking the
+     * nearest hit; only if both are empty does it search nationwide (for far-off cities/addresses).
+     * Nominatim allows 1 request/s, so fallbacks are spaced out.
+     */
+    suspend fun geocode(query: String, near: Point?): Point? = withContext(Dispatchers.IO) {
+        val q = URLEncoder.encode(query, "UTF-8")
+        val base = "$GEOCODER_BASE/search?format=jsonv2&countrycodes=us&q=$q"
+        if (near == null) return@withContext firstHit(get("$base&limit=1"))
+
+        for ((i, deg) in listOf(0.15, 0.5).withIndex()) {
+            if (i > 0) delay(1100)
+            val hit = nearestHit(get("$base&limit=10&bounded=1&viewbox=${box(near, deg)}"), near)
+            if (hit != null) return@withContext hit
+        }
+        delay(1100)
+        firstHit(get("$base&limit=1&viewbox=${box(near, 1.0)}"))
+    }
+
+    private fun box(p: Point, deg: Double) =
+        "${p.longitude() - deg},${p.latitude() + deg},${p.longitude() + deg},${p.latitude() - deg}"
+
+    private fun hits(json: String): List<Point> {
+        val arr = JSONArray(json)
+        return (0 until arr.length()).map {
+            val h = arr.getJSONObject(it)
+            Point.fromLngLat(h.getString("lon").toDouble(), h.getString("lat").toDouble())
+        }
+    }
+
+    private fun firstHit(json: String): Point? = hits(json).firstOrNull()
+
+    private fun nearestHit(json: String, near: Point): Point? {
+        val k = cos(Math.toRadians(near.latitude()))
+        return hits(json).minByOrNull {
+            val dx = (it.longitude() - near.longitude()) * k
+            val dy = it.latitude() - near.latitude()
+            dx * dx + dy * dy
+        }
+    }
+
+    private val tomtomKey = dev.austin.gamemaps.BuildConfig.TOMTOM_KEY
+    val hasTraffic: Boolean get() = tomtomKey.isNotBlank()
+
+    /** Traffic-aware TomTom routing when a key is set, otherwise OSRM (no traffic). */
+    suspend fun route(from: Point, to: Point, via: List<Point> = emptyList()): Route =
+        if (hasTraffic) tomtomRoute(from, to, via) else osrmRoute(from, to, via)
+
+    /**
+     * Posted speed limit (km/h) of the road at [p], for when there's no route to read it from.
+     * TomTom reverse geocode; null without a key or where the limit isn't known.
+     */
+    suspend fun speedLimitAt(p: Point): Int? = withContext(Dispatchers.IO) {
+        if (!hasTraffic) return@withContext null
+        val json = JSONObject(get(
+            "https://api.tomtom.com/search/2/reverseGeocode/${p.latitude()},${p.longitude()}.json" +
+                "?key=$tomtomKey&returnSpeedLimit=true"
+        ))
+        val raw = json.optJSONArray("addresses")?.optJSONObject(0)?.optJSONObject("address")
+            ?.optString("speedLimit").orEmpty() // e.g. "25.00MPH" or "50.00KPH"
+        val n = raw.takeWhile { it.isDigit() || it == '.' }.toDoubleOrNull() ?: return@withContext null
+        if (raw.endsWith("MPH")) Math.round(n * 1.609344).toInt() else n.toInt()
+    }
+
+    /**
+     * Up to 3 different ways to get there, fastest first (for the route preview).
+     * TomTom and OSRM both only offer alternatives when there are no stops on the way.
+     */
+    suspend fun routes(from: Point, to: Point): List<Route> = withContext(Dispatchers.IO) {
+        if (hasTraffic) {
+            val json = JSONObject(get(tomtomUrl(listOf(from, to)) + "&maxAlternatives=2"))
+            val arr = json.getJSONArray("routes")
+            (0 until arr.length()).map { parseTomTom(arr.getJSONObject(it)) }
+        } else {
+            val json = JSONObject(get(osrmUrl(listOf(from, to)) + "&alternatives=2"))
+            if (json.optString("code") != "Ok") error("Routing failed: ${json.optString("message")}")
+            val arr = json.getJSONArray("routes")
+            (0 until arr.length()).map { parseOsrm(arr.getJSONObject(it)) }
+        }.sortedBy { it.durationS }
+    }
+
+    private fun tomtomUrl(stops: List<Point>): String {
+        val locs = stops.joinToString(":") { "${it.latitude()},${it.longitude()}" }
+        return "https://api.tomtom.com/routing/1/calculateRoute/$locs/json" +
+            "?key=$tomtomKey&traffic=true&travelMode=car&routeType=fastest" +
+            "&instructionsType=text&language=en-US&sectionType=lanes&sectionType=speedLimit&sectionType=traffic" + tomtomAvoid()
+    }
+
+    private suspend fun tomtomRoute(from: Point, to: Point, via: List<Point>): Route = withContext(Dispatchers.IO) {
+        val json = JSONObject(get(tomtomUrl(listOf(from) + via + to)))
+        parseTomTom(json.getJSONArray("routes").getJSONObject(0))
+    }
+
+    private fun parseTomTom(r: JSONObject): Route {
+        val summary = r.getJSONObject("summary")
+
+        val points = mutableListOf<Point>()
+        val legs = r.getJSONArray("legs")
+        for (l in 0 until legs.length()) {
+            val pts = legs.getJSONObject(l).getJSONArray("points")
+            for (i in 0 until pts.length()) {
+                val p = pts.getJSONObject(i)
+                points += Point.fromLngLat(p.getDouble("longitude"), p.getDouble("latitude"))
+            }
+        }
+
+        val steps = mutableListOf<NavStep>()
+        // Road driven after each instruction and how far along it starts, to name the route ("via I-75").
+        val roads = mutableListOf<Pair<Double, String>>()
+        r.optJSONObject("guidance")?.optJSONArray("instructions")?.let { ins ->
+            for (i in 0 until ins.length()) {
+                val s = ins.getJSONObject(i)
+                val p = s.getJSONObject("point")
+                steps += NavStep(
+                    text = s.optString("message").ifBlank { "Continue" },
+                    location = Point.fromLngLat(p.getDouble("longitude"), p.getDouble("latitude")),
+                )
+                val road = s.optJSONArray("roadNumbers")?.optString(0)?.ifBlank { null }
+                    ?: s.optString("street").ifBlank { null }
+                roads += s.optDouble("routeOffsetInMeters", 0.0) to (road ?: "")
+            }
+        }
+
+        val limits = mutableListOf<SpeedSection>()
+        val lanes = mutableListOf<LaneSection>()
+        val traffic = mutableListOf<TrafficSection>()
+        r.optJSONArray("sections")?.let { secs ->
+            for (i in 0 until secs.length()) {
+                val sec = secs.getJSONObject(i)
+                val a = sec.optInt("startPointIndex"); val b = sec.optInt("endPointIndex")
+                when (sec.optString("sectionType")) {
+                    "SPEED_LIMIT" -> sec.optInt("maxSpeedLimitInKmh", 0).takeIf { it > 0 }
+                        ?.let { limits += SpeedSection(a, b, it) }
+                    "TRAFFIC" -> traffic += TrafficSection(
+                        a, b, sec.optString("simpleCategory", "OTHER"),
+                        sec.optInt("delayInSeconds", 0), sec.optInt("magnitudeOfDelay", 0),
+                    )
+                    "LANES" -> sec.optJSONArray("lanes")?.let { arr ->
+                        lanes += LaneSection(a, b, (0 until arr.length()).map { j ->
+                            val lane = arr.getJSONObject(j)
+                            val dirs = lane.optJSONArray("directions")
+                            LaneInfo(
+                                (0 until (dirs?.length() ?: 0)).map { dirs!!.getString(it) },
+                                lane.optString("follow").ifBlank { null },
+                            )
+                        })
+                    }
+                }
+            }
+        }
+
+        val length = summary.getDouble("lengthInMeters")
+        return Route(
+            points = points,
+            steps = steps,
+            distanceM = length,
+            durationS = summary.getDouble("travelTimeInSeconds"),
+            trafficDelayS = summary.optDouble("trafficDelayInSeconds", 0.0),
+            speedLimits = limits,
+            lanes = lanes,
+            traffic = traffic,
+            via = mainRoads(roads, length),
+        )
+    }
+
+    /** The one or two roads you spend the most distance on. */
+    private fun mainRoads(roads: List<Pair<Double, String>>, total: Double): String? {
+        val byRoad = HashMap<String, Double>()
+        roads.forEachIndexed { i, (start, name) ->
+            if (name.isBlank()) return@forEachIndexed
+            val end = roads.getOrNull(i + 1)?.first ?: total
+            byRoad[name] = (byRoad[name] ?: 0.0) + (end - start)
+        }
+        return byRoad.entries.sortedByDescending { it.value }.take(2).joinToString(", ") { it.key }.ifBlank { null }
+    }
+
+    /** Route preferences. Only TomTom honors them; the public OSRM server rejects `exclude`. */
+    private fun tomtomAvoid(): String = buildString {
+        if (Settings.avoidTolls.value) append("&avoid=tollRoads")
+        if (Settings.avoidHighways.value) append("&avoid=motorways")
+        if (Settings.avoidFerries.value) append("&avoid=ferries")
+    }
+
+    private fun osrmUrl(stops: List<Point>): String {
+        val coords = stops.joinToString(";") { "${it.longitude()},${it.latitude()}" }
+        return "$ROUTER_BASE/route/v1/driving/$coords?overview=full&geometries=geojson&steps=true"
+    }
+
+    private suspend fun osrmRoute(from: Point, to: Point, via: List<Point>): Route = withContext(Dispatchers.IO) {
+        val json = JSONObject(get(osrmUrl(listOf(from) + via + to)))
+        if (json.optString("code") != "Ok") error("Routing failed: ${json.optString("message")}")
+        parseOsrm(json.getJSONArray("routes").getJSONObject(0))
+    }
+
+    private fun parseOsrm(r: JSONObject): Route {
+        val coordArr = r.getJSONObject("geometry").getJSONArray("coordinates")
+        val points = (0 until coordArr.length()).map {
+            val c = coordArr.getJSONArray(it)
+            Point.fromLngLat(c.getDouble(0), c.getDouble(1))
+        }
+
+        val steps = mutableListOf<NavStep>()
+        val legs = r.getJSONArray("legs")
+        for (l in 0 until legs.length()) {
+            val s = legs.getJSONObject(l).getJSONArray("steps")
+            for (i in 0 until s.length()) {
+                val step = s.getJSONObject(i)
+                val m = step.getJSONObject("maneuver")
+                val loc = m.getJSONArray("location")
+                steps += NavStep(
+                    text = stepText(m.getString("type"), m.optString("modifier"), step.optString("name")),
+                    location = Point.fromLngLat(loc.getDouble(0), loc.getDouble(1)),
+                )
+            }
+        }
+        // OSRM names the two most important roads of each leg, e.g. "Main Street, I 75".
+        val via = legs.optJSONObject(0)?.optString("summary")?.ifBlank { null }
+        return Route(points, steps, r.getDouble("distance"), r.getDouble("duration"), via = via)
+    }
+
+    private fun stepText(type: String, modifier: String, name: String): String {
+        val onto = if (name.isNotBlank()) " onto $name" else ""
+        val dir = when (modifier) {
+            "left" -> "Turn left"
+            "right" -> "Turn right"
+            "slight left" -> "Bear left"
+            "slight right" -> "Bear right"
+            "sharp left" -> "Sharp left"
+            "sharp right" -> "Sharp right"
+            "uturn" -> "Make a U-turn"
+            else -> "Continue"
+        }
+        return when (type) {
+            "depart" -> "Head out$onto"
+            "arrive" -> "Arrive at waypoint"
+            "roundabout", "rotary" -> "Take the roundabout$onto"
+            "on ramp" -> "Take the ramp$onto"
+            "off ramp" -> "Take the exit$onto"
+            "fork" -> "Keep ${modifier.substringAfter(' ').ifBlank { "straight" }}$onto"
+            "merge" -> "Merge$onto"
+            else -> "$dir$onto"
+        }
+    }
+}

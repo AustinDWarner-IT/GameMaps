@@ -1,0 +1,1432 @@
+package dev.austin.gamemaps
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import android.graphics.Color
+import android.text.Editable
+import android.text.TextWatcher
+import android.widget.LinearLayout
+import dev.austin.gamemaps.nav.Favorites
+import dev.austin.gamemaps.nav.Places
+import dev.austin.gamemaps.map.LanesView
+import dev.austin.gamemaps.map.SpeedView
+import dev.austin.gamemaps.nav.Place
+import dev.austin.gamemaps.nav.SearchClient
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import org.maplibre.geojson.Point
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import dev.austin.gamemaps.map.Compass
+import dev.austin.gamemaps.map.CompassView
+import dev.austin.gamemaps.map.MapOverlayView
+import dev.austin.gamemaps.map.MapStyler
+import dev.austin.gamemaps.map.MapTheme
+import dev.austin.gamemaps.nav.LocationService
+import dev.austin.gamemaps.nav.NavState
+import dev.austin.gamemaps.nav.formatDistance
+import dev.austin.gamemaps.settings.Settings
+import dev.austin.gamemaps.settings.SettingsActivity
+import dev.austin.gamemaps.settings.padForSystemBars
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+
+class MainActivity : ComponentActivity() {
+    private lateinit var mapView: MapView
+    private var map: MapLibreMap? = null
+    private var style: Style? = null
+    private var locationAcquired = false
+
+    /** System speech-to-text (Google's recognizer); no mic permission needed by us. */
+    private val voiceLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            val text = res.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (res.resultCode == RESULT_OK && !text.isNullOrBlank()) onVoice(text)
+        }
+
+    private val permLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+            if (res[Manifest.permission.ACCESS_FINE_LOCATION] == true) startLocation()
+            else Toast.makeText(this, "Location permission is required", Toast.LENGTH_LONG).show()
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        // Map runs edge-to-edge under the system bars; only the HUD is inset.
+        padForSystemBars(findViewById(R.id.hud))
+
+        mapView = MapView(this)
+        findViewById<FrameLayout>(R.id.map_container).addView(mapView)
+        mapView.onCreate(savedInstanceState)
+        mapView.getMapAsync { m ->
+            map = m
+            // Any pan/zoom/fling by your finger pauses follow mode until Re-center.
+            m.addOnCameraMoveStartedListener { reason ->
+                if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                    setFollowing(false)
+                    mapView.removeCallbacks(autoRecenter)
+                }
+            }
+            // While navigating, snap back to your arrow a few seconds after you stop looking around.
+            m.addOnCameraIdleListener {
+                mapView.removeCallbacks(autoRecenter)
+                if (!following && NavState.route.value != null && NavState.preview.value == null) {
+                    mapView.postDelayed(autoRecenter, 12_000)
+                }
+            }
+            // Tap a place icon to see what it is; tap empty map to dismiss.
+            m.addOnMapClickListener { latLng -> onMapTap(m, latLng) }
+            loadStyle()
+        }
+        findViewById<TextView>(R.id.save_dest).setOnClickListener { v ->
+            val p = currentPlace ?: return@setOnClickListener
+            val on = Favorites.toggle(p)
+            refreshSaveStar()
+            v.scaleX = 0.6f; v.scaleY = 0.6f
+            v.animate().scaleX(1f).scaleY(1f).setDuration(320)
+                .setInterpolator(android.view.animation.OvershootInterpolator(4f)).start()
+            banner(if (on) "Saved ${p.name}" else "Removed ${p.name}")
+        }
+        val recenter = findViewById<View>(R.id.recenter)
+        recenter.setOnClickListener { setFollowing(true) }
+        HudAnim.pressable(recenter)
+
+        val search = findViewById<EditText>(R.id.search)
+        val go = findViewById<Button>(R.id.go)
+        val instruction = findViewById<TextView>(R.id.instruction)
+        val distance = findViewById<TextView>(R.id.distance)
+        val turnCard = findViewById<View>(R.id.turn_card)
+        val clear = findViewById<Button>(R.id.clear)
+        val faster = findViewById<Button>(R.id.faster)
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: Editable?) {
+                if (!settingText) onQueryChanged(e?.toString().orEmpty())
+            }
+        })
+        search.setOnFocusChangeListener { _, has ->
+            if (has) NavState.cancelPreview()
+            if (!has) { closePanel(); if (pickingFor != null && shownPlaces.isEmpty()) stopPicking() }
+            else if (search.text.isNullOrBlank()) {
+                if (touchX >= 0) panelOrigin = originOf(findViewById(R.id.search_bar)).apply { x = touchX + findViewById<View>(R.id.search_bar).left }
+                showPlacesPanel()
+            }
+        }
+        search.setOnClickListener { if (search.text.isNullOrBlank()) showPlacesPanel() }
+
+        fun submit() {
+            val q = search.text.toString().trim()
+            if (q.isEmpty()) return
+            // Enter/GO takes the top suggestion when there is one.
+            shownPlaces.firstOrNull()?.let { pick(it); return }
+            if (pickingFor != null) { banner("Pick an address from the list"); return }
+            getSystemService(InputMethodManager::class.java)
+                .hideSoftInputFromWindow(search.windowToken, 0)
+            lifecycleScope.launch {
+                try {
+                    currentPlace = null
+                    if (Settings.routePreview.value) NavState.previewTo(q) else NavState.navigateTo(q)
+                } catch (e: Exception) {
+                    banner(e.message ?: "Routing failed")
+                }
+            }
+        }
+        go.setOnClickListener { submit() }
+        search.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_GO) { submit(); true } else false
+        }
+        clear.setOnClickListener { NavState.clear() }
+        findViewById<View>(R.id.cancel).setOnClickListener { NavState.clear() }
+        faster.setOnClickListener {
+            faster.isEnabled = false
+            faster.text = "Checking…"
+            val pulse = HudAnim.pulse(faster)
+            lifecycleScope.launch {
+                try {
+                    NavState.checkFaster() // result comes back as a banner + voice via NavState.alerts
+                } catch (e: Exception) {
+                    banner(e.message ?: "Couldn't check routes")
+                } finally {
+                    pulse.cancel(); faster.alpha = 1f
+                    faster.isEnabled = true
+                    faster.text = "Faster?"
+                }
+            }
+        }
+        val addStopBtn = findViewById<Button>(R.id.add_stop)
+        addStopBtn.setOnClickListener {
+            panelOrigin = originOf(addStopBtn)
+            alongCategory = null; alongResults = emptyList()
+            showStopPanel()
+        }
+        HudAnim.pressable(go, clear, faster, addStopBtn, findViewById(R.id.options), findViewById(R.id.cancel))
+        findViewById<Button>(R.id.options).setOnClickListener { showMenu(it) }
+        // Tap the ETA line on the turn card for the ride dashboard.
+        distance.setOnClickListener { openFrom(it, dev.austin.gamemaps.ui.DashboardActivity::class.java) }
+        setupSearchExpand(search)
+        applyOrientation()
+        onBackPressedDispatcher.addCallback(this, previewBack)
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    NavState.location.collect { loc ->
+                        val s = style; val m = map
+                        if (loc != null && s != null && m != null) {
+                            MapStyler.updatePlayer(s, m, loc, NavState.heading, padding = camPadding(), moveCamera = following)
+                        }
+                        updateCompass()
+                        refreshSpeed()
+                    }
+                }
+                launch { NavState.speedLimitKmh.collect { refreshSpeed() } }
+                launch { Settings.speedometer.flow.collect { refreshSpeed() } }
+                launch {
+                    val lanes = findViewById<LanesView>(R.id.lanes)
+                    NavState.lanes.collect { l ->
+                        if (l != null) lanes.setLanes(l)
+                        HudAnim.setShown(lanes, l != null, dy = -8f)
+                    }
+                }
+                launch {
+                    // Stop reached/added: refresh markers (route may be unchanged).
+                    NavState.stops.collect { style?.let { s -> MapStyler.updateRoute(s, NavState.route.value) } }
+                }
+                launch {
+                    NavState.route.collect { r ->
+                        if (r != null && r !== shownRoute && NavState.preview.value == null) setFollowing(true) // new route: snap back to you
+                        if (r == null) currentPlace = null
+                        refreshSaveStar()
+                        shownRoute = r
+                        style?.let { MapStyler.updateRoute(it, r) }
+                        // Route buttons pop in one after another (and leave in reverse).
+                        HudAnim.setShown(clear, r != null, dy = 14f, delay = if (r != null) 60 else 0)
+                        HudAnim.setShown(faster, r != null, dy = 14f, delay = if (r != null) 120 else 40)
+                        HudAnim.setShown(addStopBtn, r != null, dy = 14f, delay = if (r != null) 180 else 80)
+                        if (r == null && alongCategory != null) { alongCategory = null; closePanel() }
+                        updateCompass()
+                    }
+                }
+                launch {
+                    NavState.preview.collect { p ->
+                        previewBack.isEnabled = p != null
+                        style?.let { MapStyler.updateRoute(it, NavState.route.value) }
+                        if (p != null) {
+                            val fresh = p.place !== previewFor
+                            previewFor = p.place
+                            if (fresh) mapView.removeCallbacks(autoRecenter)
+                            showRoutePreview(p, animate = fresh)
+                        } else if (previewFor != null) {
+                            previewFor = null
+                            closePanel()
+                            setFollowing(true)
+                        }
+                    }
+                }
+                launch {
+                    // Map theme picked in Options: reload the style if it changed.
+                    Settings.theme.flow.collect {
+                        if (map != null && MapTheme.current != loadedTheme) loadStyle()
+                    }
+                }
+                launch {
+                    NavState.instruction.collect {
+                        if (it != null) HudAnim.swapText(instruction, it)
+                        HudAnim.setShown(turnCard, it != null, dy = -16f)
+                        HudAnim.fadeTo(findViewById(R.id.top_scrim), if (it != null || hasCompass()) 1f else 0f)
+                    }
+                }
+                launch {
+                    combine(NavState.distanceToNext, NavState.eta, Settings.metric.flow) { d, e, _ ->
+                        listOfNotNull(d?.let(::formatDistance), e).joinToString("  ·  ")
+                    }.collect { distance.text = it }  // ticks every fix; no animation
+                }
+                launch {
+                    Settings.changed.collect {
+                        val s = style; val m = map; val loc = NavState.location.value
+                        if (s != null) MapStyler.applySettings(s)
+                        if (s != null && m != null && loc != null) {
+                            MapStyler.updatePlayer(s, m, loc, NavState.heading, padding = camPadding(), moveCamera = following)
+                        }
+                    }
+                }
+                launch {
+                    combine(Settings.keepScreenOn.flow, NavState.route) { on, r -> on && r != null }
+                        .collect { keep ->
+                            if (keep) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                }
+                launch {
+                    NavState.alerts.collect { banner(it) }
+                }
+                launch {
+                    NavState.arrived.collect { showArrival(it) }
+                }
+            }
+        }
+
+        requestPermsOrStart()
+
+        findViewById<View>(R.id.mic).setOnClickListener {
+            val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT,
+                    if (NavState.route.value != null) "Where to? Or \"add a stop for gas\"" else "Where to?")
+            try { voiceLauncher.launch(i) } catch (_: android.content.ActivityNotFoundException) {
+                banner("Voice typing isn't available on this phone")
+            }
+        }
+        HudAnim.pressable(findViewById(R.id.mic))
+        findViewById<View>(R.id.arrival).setOnClickListener { dismissArrival() }
+
+        handleExternal(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleExternal(intent)
+    }
+
+    /** An address/place handed over by another app (Contacts, Messages, a share, a geo: link). */
+    private fun handleExternal(intent: Intent?) {
+        val target = dev.austin.gamemaps.nav.ExternalNav.parse(intent) ?: return
+        intent?.action = null; intent?.data = null // don't re-run on rotation/recreate
+        banner("Finding it…")
+        lifecycleScope.launch {
+            try {
+                val name = dev.austin.gamemaps.nav.ExternalNav.go(target)
+                currentPlace = null
+                banner("Heading to $name")
+            } catch (e: Exception) {
+                banner(e.message ?: "Couldn't find that place")
+            }
+        }
+    }
+
+    // --- Voice commands ---
+
+    private fun onVoice(raw: String) {
+        val t = raw.lowercase().trim().trimEnd('.', '!', '?')
+        val routing = NavState.route.value != null
+        fun goSaved(p: Place?, key: String) {
+            if (p != null) pick(p, setTarget = false) else { banner("Set your $key first"); startPicking(key) }
+        }
+        when {
+            Regex("""^(?:(?:take me|go|navigate|drive|head|get me)\s+)?(?:to\s+)?(?:my\s+)?home$""").matches(t) -> goSaved(Places.home.value, "home")
+            Regex("""^(?:(?:take me|go|navigate|drive|head|get me)\s+)?(?:to\s+)?(?:my\s+)?work$""").matches(t) -> goSaved(Places.work.value, "work")
+            Regex("""^(?:cancel|end|stop)\s+(?:the\s+)?(?:route|navigation|navigating)$""").matches(t) -> { NavState.clear(); banner("Route ended") }
+            t.contains("faster route") -> findViewById<Button>(R.id.faster).takeIf { routing }?.performClick()
+            routing && (t.contains("stop") || t.contains("on the way") || t.contains("on my way") || t.contains("along")) -> {
+                val cat = mapOf(
+                    "gas" to "Gas", "fuel" to "Gas", "petrol" to "Gas", "food" to "Food", "eat" to "Food",
+                    "restaurant" to "Food", "coffee" to "Coffee", "cafe" to "Coffee", "charg" to "EV", "ev " to "EV",
+                    "parking" to "Parking", "grocer" to "Grocery", "supermarket" to "Grocery",
+                ).entries.firstOrNull { (k, _) -> "$t ".contains(k) }?.value
+                if (cat != null) { alongCategory = null; showStopPanel(); searchAlong(cat) }
+                else searchFor(t.replace(Regex("""^(?:add\s+)?(?:a\s+)?stop\s+(?:for|at)\s+"""), ""))
+            }
+            else -> searchFor(t.replace(Regex("""^(?:(?:navigate|take me|directions|drive|go|head|get me|find|search for|where is|show me)\s+)+(?:me\s+)?(?:to\s+)?(?:the\s+)?(?:(?:nearest|closest)\s+)?"""), ""))
+        }
+    }
+
+    /** Put spoken words in the search bar so the usual as-you-type results appear. */
+    private fun searchFor(q: String) {
+        val search = findViewById<EditText>(R.id.search)
+        search.requestFocus()
+        search.setText(q.trim())
+        search.setSelection(search.text.length)
+    }
+
+    // --- Arrival card ---
+
+    private val dismissArrivalRunnable = Runnable { dismissArrival() }
+
+    private fun showArrival(trip: dev.austin.gamemaps.nav.TripSummary) {
+        val theme = MapTheme.current
+        val h = theme.hud
+        val dp = resources.displayMetrics.density
+        fun withAlpha(c: Int, a: Int) = (c and 0x00FFFFFF) or (a shl 24)
+        val face = Typeface.create(if (h.serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.BOLD)
+        val plain = Typeface.create(if (h.serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.NORMAL)
+        val shadow = if (Color.luminance(h.text) > 0.5f) 0xE6000000.toInt() else 0xE6F3E7C9.toInt()
+        val card = findViewById<View>(R.id.arrival)
+        // A band that fades out at the edges, like the banner.
+        card.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0, withAlpha(h.card, 0xF0), withAlpha(h.card, 0xF0), 0),
+        )
+        val title = findViewById<TextView>(R.id.arrival_title)
+        title.text = theme.arrivalTitle
+        title.typeface = face; title.setTextColor(theme.accent); title.letterSpacing = maxOf(h.letterSpacing, 0.06f)
+        title.setShadowLayer(10 * dp, 0f, 2 * dp, shadow)
+        findViewById<View>(R.id.arrival_line).background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0, theme.accent, 0),
+        )
+        findViewById<TextView>(R.id.arrival_name).apply {
+            text = trip.destination ?: ""
+            visibility = if (trip.destination.isNullOrBlank()) View.GONE else View.VISIBLE
+            typeface = face; setTextColor(h.text); setShadowLayer(6 * dp, 0f, 1 * dp, shadow)
+        }
+        val mins = (trip.durationMs / 60_000).toInt()
+        val dur = if (mins >= 60) "${mins / 60} H ${"%02d".format(mins % 60)} MIN" else "${mins.coerceAtLeast(1)} MIN"
+        val unit = if (Settings.metric.value) "KM/H" else "MPH"
+        val avgMs = if (trip.durationMs > 0) trip.distanceM / (trip.durationMs / 1000.0) else 0.0
+        findViewById<TextView>(R.id.arrival_stats).apply {
+            text = listOf(dur, formatDistance(trip.distanceM).uppercase(),
+                "TOP ${dev.austin.gamemaps.nav.displaySpeed(trip.topSpeedMs)} $unit",
+                "AVG ${dev.austin.gamemaps.nav.displaySpeed(avgMs)} $unit").joinToString("   ·   ")
+            typeface = face; setTextColor(h.text); letterSpacing = 0.05f; setShadowLayer(6 * dp, 0f, 1 * dp, shadow)
+        }
+        val st = dev.austin.gamemaps.nav.Stats
+        findViewById<TextView>(R.id.arrival_total).apply {
+            text = "All-time   ·   ${formatDistance(st.meters)}   ·   ${st.trips} trip${if (st.trips == 1) "" else "s"}   ·   " +
+                "top ${dev.austin.gamemaps.nav.displaySpeed(st.topSpeedMs)} ${unit.lowercase()}"
+            typeface = plain; setTextColor(h.hint)
+        }
+
+        // Entrance: band fades in, title punches in, the accent line sweeps open, stats follow.
+        card.animate().cancel()
+        card.alpha = 0f; card.visibility = View.VISIBLE
+        card.animate().alpha(1f).setDuration(300).start()
+        title.scaleX = 1.5f; title.scaleY = 1.5f; title.alpha = 0f
+        title.animate().scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(120).setDuration(520)
+            .setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
+        val line = findViewById<View>(R.id.arrival_line)
+        line.scaleX = 0f
+        line.animate().scaleX(1f).setStartDelay(380).setDuration(480)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+        listOf(R.id.arrival_name, R.id.arrival_stats, R.id.arrival_total).forEachIndexed { i, id ->
+            val v = findViewById<View>(id)
+            v.alpha = 0f; v.translationY = 12 * dp
+            v.animate().alpha(1f).translationY(0f).setStartDelay(560L + i * 140).setDuration(360).start()
+        }
+        card.removeCallbacks(dismissArrivalRunnable)
+        card.postDelayed(dismissArrivalRunnable, 7000)
+    }
+
+    /** Fade the card away and end the finished route. */
+    private fun dismissArrival() {
+        val card = findViewById<View>(R.id.arrival)
+        card.removeCallbacks(dismissArrivalRunnable)
+        if (card.visibility != View.VISIBLE) return
+        card.animate().cancel()
+        card.animate().alpha(0f).setStartDelay(0).setDuration(350).withEndAction { card.visibility = View.GONE }.start()
+        if (NavState.instruction.value == "You have arrived") NavState.clear()
+    }
+
+    private var loadedTheme: MapTheme? = null
+
+    /** True = camera follows you; false = you're panning/zooming around freely. */
+    private var following = true
+    private var shownRoute: dev.austin.gamemaps.nav.Route? = null
+
+    private fun setFollowing(on: Boolean) {
+        if (following == on) return
+        following = on
+        HudAnim.setShown(findViewById(R.id.recenter), !on, dy = 12f)
+        if (on) {
+            val s = style; val m = map; val loc = NavState.location.value
+            m?.let { MapStyler.resetCamera(it) }
+            if (s != null && m != null && loc != null) {
+                MapStyler.updatePlayer(s, m, loc, NavState.heading, padding = camPadding())
+            }
+        }
+    }
+
+    private fun loadStyle() {
+        val m = map ?: return
+        val theme = MapTheme.current
+        loadedTheme = theme
+        applyHud(theme)
+        style = null
+        // Fade a solid curtain over the map while the new theme loads, then lift it.
+        val curtain = findViewById<View>(R.id.map_curtain)
+        curtain.setBackgroundColor(theme.hud.card or 0xFF000000.toInt())
+        curtain.animate().cancel()
+        curtain.visibility = View.VISIBLE
+        curtain.animate().alpha(1f).setStartDelay(0).setDuration(150).withEndAction(null).start()
+        // Never leave the map covered if the style is slow or fails to load.
+        curtain.postDelayed({
+            if (curtain.visibility == View.VISIBLE) curtain.animate().alpha(0f).setDuration(400)
+                .withEndAction { curtain.visibility = View.GONE }.start()
+        }, 3000)
+        MapStyler.load(this, m, theme) { s ->
+            style = s
+            MapStyler.resetCamera(m)
+            curtain.animate().cancel()
+            curtain.animate().alpha(0f).setStartDelay(150).setDuration(500)
+                .withEndAction { curtain.visibility = View.GONE }.start()
+            MapStyler.updateRoute(s, NavState.route.value)
+            NavState.location.value?.let {
+                MapStyler.updatePlayer(s, m, it, NavState.heading, padding = camPadding(), moveCamera = following)
+            }
+        }
+    }
+
+    /** Skin the borderless HUD to match the map theme. */
+    private fun applyHud(theme: MapTheme) {
+        val h = theme.hud
+        val dp = resources.displayMetrics.density
+        fun withAlpha(c: Int, a: Int) = (c and 0x00FFFFFF) or (a shl 24)
+        val base = h.card
+
+        findViewById<View>(R.id.top_scrim).background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(withAlpha(base, 0xF0), withAlpha(base, 0xB0), withAlpha(base, 0x40), 0),
+        )
+        findViewById<View>(R.id.bottom_scrim).background = GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP,
+            intArrayOf(withAlpha(base, 0xF5), withAlpha(base, 0xC0), withAlpha(base, 0x50), 0),
+        )
+        HudAnim.fadeTo(findViewById(R.id.top_scrim),
+            if (NavState.instruction.value != null || theme.compass != Compass.NONE) 1f else 0f)
+
+        findViewById<View>(R.id.accent_bar).background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(theme.accent, withAlpha(theme.accent, 0x30)),
+        ).apply { cornerRadius = 2 * dp }
+        findViewById<View>(R.id.search_line).background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(theme.accent, withAlpha(theme.accent, 0x80), 0),
+        )
+        // Notification strip: fades out at both ends instead of a box.
+        findViewById<TextView>(R.id.banner).background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(0, withAlpha(base, 0xE6), withAlpha(base, 0xE6), 0),
+        )
+
+        // Buttons: just text; a soft accent glow only while pressed.
+        fun pressGlow() = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                setColor(withAlpha(theme.accent, 0x38)); cornerRadius = 22 * dp
+            })
+            addState(intArrayOf(), ColorDrawable(0))
+        }
+        for (id in listOf(R.id.faster, R.id.clear, R.id.options, R.id.go, R.id.add_stop)) {
+            findViewById<View>(id).background = pressGlow()
+        }
+
+        val face = Typeface.create(if (h.serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.BOLD)
+        // Dark halo behind light text, light halo behind dark (parchment) text.
+        val lightText = Color.luminance(h.text) > 0.5f
+        val shadow = if (lightText) 0xE6000000.toInt() else 0xE6F3E7C9.toInt()
+        val accentIds = setOf(R.id.distance, R.id.faster, R.id.go, R.id.banner, R.id.add_stop)
+        refreshSaveStar()
+        for (id in listOf(R.id.instruction, R.id.distance, R.id.cancel, R.id.faster, R.id.clear, R.id.add_stop,
+            R.id.options, R.id.go, R.id.search, R.id.banner)) {
+            findViewById<TextView>(id).apply {
+                typeface = face
+                val isButton = this is android.widget.Button
+                letterSpacing = if (isButton) minOf(h.letterSpacing, 0.04f) else h.letterSpacing
+                if (isButton) maxLines = 1
+                setTextColor(if (id in accentIds) theme.accent else h.text)
+                setShadowLayer(6 * dp, 0f, 1 * dp, shadow)
+            }
+        }
+        findViewById<EditText>(R.id.search).setHintTextColor(h.hint)
+        findViewById<android.widget.ImageView>(R.id.mic).setColorFilter(theme.accent)
+        // Re-center floats over the open map, so it gets a soft pill to stay readable.
+        findViewById<TextView>(R.id.recenter).apply {
+            background = GradientDrawable().apply {
+                setColor(withAlpha(base, 0xE0)); cornerRadius = 24 * dp
+                setStroke((1.5f * dp).toInt(), withAlpha(theme.accent, 0xAA))
+            }
+            typeface = face
+            letterSpacing = minOf(h.letterSpacing, 0.06f)
+            setTextColor(theme.accent)
+        }
+        findViewById<MapOverlayView>(R.id.map_overlay).setTheme(theme)
+        findViewById<SpeedView>(R.id.speed).setTheme(theme)
+        findViewById<LanesView>(R.id.lanes).setTheme(theme)
+        findViewById<CompassView>(R.id.compass).setTheme(theme)
+        updateCompass()
+    }
+
+    // --- Bottom panel: search results, Home/Work/recents, add-a-stop ---------------------
+
+    private var suggestJob: Job? = null
+    private var shownPlaces: List<Place> = emptyList()
+    private var settingText = false
+    private var panelOpen = false
+
+    /** Set while choosing a place for "home" or "work" instead of routing to it. */
+    private var pickingFor: String? = null
+
+    /** The place you're routing to (null when routed by typed text with no pick). */
+    private var currentPlace: Place? = null
+
+    private sealed class Item {
+        class Header(val text: String, val onClose: (() -> Unit)? = null) : Item()
+        class Hint(val text: String) : Item()
+        class Chip(val label: String, val strong: Boolean = false, val onLong: (() -> Unit)? = null, val onTap: () -> Unit)
+        class Chips(val chips: List<Chip>) : Item()
+        /** One way to get there in the route preview. */
+        class RouteChoice(val route: dev.austin.gamemaps.nav.Route, val selected: Boolean, val note: String?, val onTap: () -> Unit) : Item()
+        /** Full-width button (e.g. Start). */
+        class Action(val label: String, val onTap: () -> Unit) : Item()
+        class Row(
+            val place: Place,
+            val onTap: () -> Unit,
+            val onLong: (() -> Unit)? = null,
+            val stopChip: Boolean = false,
+            val top: Boolean = false,
+            val showStar: Boolean = true,
+        ) : Item()
+    }
+
+    private fun here() = NavState.location.value?.let { Point.fromLngLat(it.longitude, it.latitude) }
+
+    private fun onQueryChanged(q: String) {
+        suggestJob?.cancel()
+        if (q.trim().length < 2) {
+            if (q.isBlank() && findViewById<EditText>(R.id.search).hasFocus()) showPlacesPanel()
+            else closePanel()
+            return
+        }
+        suggestJob = lifecycleScope.launch {
+            delay(300) // wait for a pause in typing
+            val places = try { SearchClient.suggest(q, here()) } catch (e: Exception) { emptyList() }
+            showSearchResults(places.take(5), q)
+        }
+    }
+
+    private fun showSearchResults(places: List<Place>, query: String) {
+        shownPlaces = places
+        val routing = NavState.route.value != null && pickingFor == null
+        val items = mutableListOf<Item>()
+        pickingFor?.let { items += Item.Header("SET ${it.uppercase()}") }
+        if (places.isEmpty()) {
+            if (query.trim().length >= 3) items += Item.Hint("No matches for \"${query.trim()}\"")
+        } else places.forEachIndexed { i, p ->
+            items += Item.Row(p, onTap = { pick(p) }, stopChip = routing, top = i == 0)
+        }
+        showPanel(items)
+    }
+
+    /** Empty search bar: Home / Work, favorites, then recent places. */
+    private fun showPlacesPanel() {
+        shownPlaces = emptyList()
+        if (pickingFor != null) { showPanel(listOf(Item.Header("SET ${pickingFor!!.uppercase()}"),
+            Item.Hint("Search for the address, then tap it"))); return }
+        val here = here()
+        val home = Places.withDistance(Places.home.value, here)
+        val work = Places.withDistance(Places.work.value, here)
+        val routing = NavState.route.value != null
+        fun shortcut(label: String, key: String, p: Place?) = Item.Chip(
+            if (p != null) "$label  ${p.distanceM?.let(::formatDistance) ?: ""}".trim() else "Set $label",
+            strong = p != null,
+            onLong = { startPicking(key) },
+        ) { if (p != null) pick(p, setTarget = false) else startPicking(key) }
+        val items = mutableListOf<Item>(Item.Chips(listOf(
+            shortcut("⌂ Home", "home", home), shortcut("◆ Work", "work", work),
+            Item.Chip("✎ Edit") { openFrom(findViewById(R.id.search_bar), dev.austin.gamemaps.ui.PlacesActivity::class.java) },
+        )))
+        val favs = Favorites.withDistance(here)
+        if (favs.isNotEmpty()) {
+            items += Item.Header("★  FAVORITES")
+            favs.take(4).forEach { p ->
+                items += Item.Row(p, onTap = { pick(p, setTarget = false) }, stopChip = routing,
+                    onLong = { Favorites.remove(p); banner("Removed ${p.name}"); showPlacesPanel() })
+            }
+        }
+        val recents = Places.recentsFor(here, favs + listOfNotNull(home, work)).take(4)
+        if (recents.isNotEmpty()) {
+            items += Item.Header("↺  RECENT")
+            recents.forEach { p ->
+                items += Item.Row(p, onTap = { pick(p, setTarget = false) }, stopChip = routing,
+                    onLong = { Places.removeRecent(p); banner("Removed ${p.name}"); showPlacesPanel() })
+            }
+        }
+        if (favs.isEmpty() && recents.isEmpty()) items += Item.Hint("Tap ☆ on a search result to save it here")
+        showPanel(items)
+    }
+
+    private fun startPicking(key: String) {
+        pickingFor = key
+        val search = findViewById<EditText>(R.id.search)
+        search.hint = "Search for your $key address"
+        search.requestFocus()
+        getSystemService(InputMethodManager::class.java).showSoftInput(search, 0)
+        showPlacesPanel()
+    }
+
+    private fun stopPicking() {
+        pickingFor = null
+        findViewById<EditText>(R.id.search).hint = "Where to?"
+    }
+
+    // --- Add a stop ---
+
+    private val stopCategories = listOf("Gas", "Food", "Coffee", "EV", "Parking", "Grocery")
+    private var alongCategory: String? = null
+    private var alongResults: List<Place> = emptyList()
+
+    private fun showStopPanel() {
+        val items = mutableListOf<Item>(Item.Header("+  ADD A STOP", onClose = { alongCategory = null; closePanel() }))
+        items += Item.Chips(stopCategories.map { c ->
+            Item.Chip(c, strong = c == alongCategory) { searchAlong(c) }
+        })
+        NavState.stops.value.firstOrNull()?.let { next ->
+            items += Item.Chips(listOf(Item.Chip("Skip ${next.name}") {
+                lifecycleScope.launch {
+                    try { NavState.skipStop(); banner("Skipped ${next.name}") } catch (e: Exception) { banner(e.message ?: "Couldn't skip") }
+                    showStopPanel()
+                }
+            }))
+        }
+        when {
+            alongCategory == null -> items += Item.Hint("Pick one, or type any place in the search bar")
+            alongResults.isEmpty() -> items += Item.Hint("Looking along your route…")
+            else -> alongResults.take(4).forEachIndexed { i, p ->
+                items += Item.Row(p, onTap = { addStop(p) }, top = i == 0)
+            }
+        }
+        showPanel(items)
+    }
+
+    private fun searchAlong(category: String) {
+        alongCategory = category
+        alongResults = emptyList()
+        showStopPanel()
+        suggestJob?.cancel()
+        suggestJob = lifecycleScope.launch {
+            val q = if (category == "EV") "ev" else category.lowercase()
+            val res = try { SearchClient.alongRoute(q, NavState.routeAhead(), here()) } catch (e: Exception) {
+                banner(e.message ?: "Search failed"); emptyList()
+            }
+            if (alongCategory != category) return@launch
+            alongResults = res
+            if (res.isEmpty()) { banner("No $category along your route"); alongCategory = null }
+            showStopPanel()
+        }
+    }
+
+    private fun addStop(place: Place) {
+        val search = findViewById<EditText>(R.id.search)
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(search.windowToken, 0)
+        settingText = true; search.setText(""); settingText = false
+        search.clearFocus()
+        alongCategory = null
+        closePanel()
+        lifecycleScope.launch {
+            try {
+                val added = NavState.addStop(place)
+                banner(if (added >= 1) "Stop added: ${place.name} · +$added min" else "Stop added: ${place.name}")
+            } catch (e: Exception) {
+                banner(e.message ?: "Couldn't add stop")
+            }
+        }
+    }
+
+    private fun pick(place: Place, setTarget: Boolean = true) {
+        suggestJob?.cancel()
+        val search = findViewById<EditText>(R.id.search)
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(search.windowToken, 0)
+        val target = pickingFor
+        settingText = true
+        search.setText(if (target != null || !setTarget) "" else place.name)
+        search.setSelection(search.text.length)
+        settingText = false
+        search.clearFocus()
+        closePanel()
+        if (target != null) {
+            if (target == "home") Places.setHome(place) else Places.setWork(place)
+            stopPicking()
+            banner("${target.replaceFirstChar { it.uppercase() }} set: ${place.name}")
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                if (Settings.routePreview.value) {
+                    NavState.previewTo(place)
+                } else {
+                    NavState.navigateTo(place)
+                    currentPlace = place
+                    refreshSaveStar()
+                    banner("Heading to ${place.name}")
+                }
+            } catch (e: Exception) {
+                banner(e.message ?: "Routing failed")
+            }
+        }
+    }
+
+    // --- Route preview -----------------------------------------------------------------------
+
+    private var previewFor: Place? = null
+    private val previewBack = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = NavState.cancelPreview()
+    }
+    private val autoRecenter = Runnable { if (NavState.route.value != null) setFollowing(true) }
+
+    /** Route choices: fastest first, tap one (here or its line on the map), then Start. */
+    private fun showRoutePreview(p: dev.austin.gamemaps.nav.RoutePreview, animate: Boolean) {
+        val fastest = p.routes.first()
+        val items = mutableListOf<Item>(Item.Header(
+            (if (p.routes.size > 1) "${p.routes.size} ROUTES TO " else "ROUTE TO ") + p.place.name.uppercase(),
+            onClose = { NavState.cancelPreview() },
+        ))
+        p.routes.forEachIndexed { i, r ->
+            val slower = Math.round((r.durationS - fastest.durationS) / 60.0).toInt()
+            val note = when {
+                r.trafficDelayS >= 120 -> "+${Math.round(r.trafficDelayS / 60).toInt()} min traffic"
+                i == 0 && p.routes.size > 1 -> "FASTEST"
+                slower >= 1 -> "+$slower min"
+                else -> null
+            }
+            items += Item.RouteChoice(r, i == p.selected, note) { NavState.selectPreview(i) }
+        }
+        if (p.routes.size == 1) items += Item.Hint("Only one sensible way there")
+        items += Item.Action("▶  START") { startPreview() }
+        if (animate) panelOrigin = null
+        showPanel(items, animate)
+        if (animate) findViewById<View>(R.id.bottom_controls).post { frameRoutes(p) }
+    }
+
+    private fun startPreview() {
+        val place = NavState.preview.value?.place ?: return
+        NavState.startPreview() ?: return
+        currentPlace = place
+        refreshSaveStar()
+        banner("Heading to ${place.name}")
+    }
+
+    /** Zoom out to show every choice in the part of the map the panel doesn't cover. */
+    private fun frameRoutes(p: dev.austin.gamemaps.nav.RoutePreview) {
+        val m = map ?: return
+        if (NavState.preview.value?.place !== p.place) return
+        following = false
+        HudAnim.setShown(findViewById(R.id.recenter), true, dy = 12f)
+        val dp = resources.displayMetrics.density
+        val controls = findViewById<View>(R.id.bottom_controls)
+        val loc = IntArray(2).also { controls.getLocationInWindow(it) }
+        val mapLoc = IntArray(2).also { mapView.getLocationInWindow(it) }
+        val side = controls.width < mapView.width * 0.7f   // landscape: controls are a left column
+        val edge = (36 * dp).toInt()
+        val left = if (side) (loc[0] - mapLoc[0] + controls.width + edge) else edge
+        val bottom = if (side) edge else (mapView.height - (loc[1] - mapLoc[1]) + edge).coerceAtLeast(edge)
+        val top = (findViewById<View>(R.id.top_hud).bottom + edge).coerceAtMost(mapView.height / 3)
+        MapStyler.showOverview(m, p.routes.flatMap { it.points } + listOfNotNull(here()),
+            intArrayOf(left, top, edge, bottom.coerceAtMost(mapView.height * 2 / 3)))
+    }
+
+    private fun closePanel() {
+        poiOpen = null
+        shownPlaces = emptyList()
+        showPanel(emptyList())
+    }
+
+    /** Draws the panel rows; an empty list hides it and brings the buttons back. */
+    private fun showPanel(items: List<Item>, animate: Boolean = true) {
+        val panel = findViewById<LinearLayout>(R.id.suggestions)
+        val buttons = findViewById<View>(R.id.button_row)
+        panelOpen = items.isNotEmpty()
+        refreshSpeed()
+        if (items.isEmpty()) {
+            HudAnim.hide(panel, toDy = 10f)
+            HudAnim.show(buttons, fromDy = 10f)
+            return
+        }
+        val theme = MapTheme.current
+        val h = theme.hud
+        val dp = resources.displayMetrics.density
+        fun withAlpha(c: Int, a: Int) = (c and 0x00FFFFFF) or (a shl 24)
+        fun px(v: Float) = (v * dp).toInt()
+        val face = Typeface.create(if (h.serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.BOLD)
+        val plain = Typeface.create(if (h.serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.NORMAL)
+        val shadow = if (Color.luminance(h.text) > 0.5f) 0xE6000000.toInt() else 0xE6F3E7C9.toInt()
+        fun pressBg() = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(withAlpha(theme.accent, 0x40)))
+            addState(intArrayOf(), ColorDrawable(0))
+        }
+        fun pop(v: View) {
+            v.scaleX = 0.6f; v.scaleY = 0.6f
+            v.animate().scaleX(1f).scaleY(1f).setDuration(320)
+                .setInterpolator(android.view.animation.OvershootInterpolator(4f)).start()
+        }
+
+        panel.removeAllViews()
+        // Fades to the right instead of a hard box.
+        panel.background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(withAlpha(h.card, 0xF2), withAlpha(h.card, 0xE0), withAlpha(h.card, 0x00)),
+        )
+        var rowIndex = 0
+        for (item in items) {
+            val v: View = when (item) {
+                is Item.Header -> LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    addView(TextView(this@MainActivity).apply {
+                        text = item.text
+                        setTextColor(theme.accent); typeface = face; textSize = 12.5f; letterSpacing = 0.15f
+                        setPadding(px(14f), px(10f), 0, px(2f))
+                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    item.onClose?.let { close ->
+                        addView(TextView(this@MainActivity).apply {
+                            text = "✕"; setTextColor(h.text); textSize = 18f
+                            setPadding(px(14f), px(6f), px(14f), 0)
+                            background = pressBg(); setOnClickListener { close() }
+                        })
+                    }
+                }
+                is Item.Hint -> TextView(this).apply {
+                    text = item.text
+                    setTextColor(h.hint); typeface = plain; textSize = 15f
+                    setPadding(px(14f), px(10f), 0, px(12f))
+                }
+                is Item.Chips -> android.widget.HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(px(10f), px(8f), px(10f), px(6f))
+                        item.chips.forEach { chip ->
+                            addView(TextView(this@MainActivity).apply {
+                                text = chip.label
+                                typeface = face; textSize = 15f; maxLines = 1
+                                setTextColor(if (chip.strong) theme.accent else h.text)
+                                setPadding(px(14f), px(8f), px(14f), px(8f))
+                                background = StateListDrawable().apply {
+                                    addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                                        setColor(withAlpha(theme.accent, 0x50)); cornerRadius = 20 * dp
+                                    })
+                                    addState(intArrayOf(), GradientDrawable().apply {
+                                        setColor(withAlpha(h.card, 0x90)); cornerRadius = 20 * dp
+                                        setStroke(px(1.5f), withAlpha(theme.accent, if (chip.strong) 0xFF else 0x80))
+                                    })
+                                }
+                                setOnClickListener { pop(this); chip.onTap() }
+                                chip.onLong?.let { l -> setOnLongClickListener { l(); true } }
+                            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = px(8f) })
+                        }
+                    })
+                }
+                is Item.RouteChoice -> {
+                    val r = item.route
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding(px(10f), px(8f), px(12f), px(8f))
+                        background = if (item.selected) GradientDrawable().apply {
+                            setColor(withAlpha(theme.accent, 0x26)); cornerRadius = (h.radiusDp + 6f) * dp
+                        } else pressBg()
+                        setOnClickListener { item.onTap() }
+                        // Thick accent bar on the chosen route, thin faded one on the others.
+                        addView(View(this@MainActivity).apply {
+                            setBackgroundColor(if (item.selected) theme.accent else withAlpha(theme.accent, 0x60))
+                            layoutParams = LinearLayout.LayoutParams(px(if (item.selected) 5f else 3f), px(40f)).apply { marginEnd = px(12f) }
+                        })
+                        val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                        val mins = Math.round(r.durationS / 60.0).toInt().coerceAtLeast(1)
+                        col.addView(TextView(this@MainActivity).apply {
+                            text = if (mins < 60) "$mins min" else "${mins / 60} h ${mins % 60} min"
+                            setTextColor(if (item.selected) theme.accent else h.text); typeface = face; textSize = 20f
+                            letterSpacing = minOf(h.letterSpacing, 0.04f)
+                            setShadowLayer(4 * dp, 0f, 1 * dp, shadow)
+                        })
+                        col.addView(TextView(this@MainActivity).apply {
+                            text = listOfNotNull(formatDistance(r.distanceM), r.via?.let { "via $it" }).joinToString("  ·  ")
+                            setTextColor(h.hint); typeface = plain; textSize = 13.5f; maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        })
+                        addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                        item.note?.let { note ->
+                            addView(TextView(this@MainActivity).apply {
+                                text = note; typeface = face; textSize = 12f; letterSpacing = 0.06f
+                                val warn = note.contains("traffic")
+                                setTextColor(if (warn) 0xFFFF8A3D.toInt() else theme.accent)
+                                setPadding(px(9f), px(5f), px(9f), px(5f))
+                                background = GradientDrawable().apply {
+                                    cornerRadius = 14 * dp
+                                    setStroke(px(1.2f), withAlpha(if (warn) 0xFFFF8A3D.toInt() else theme.accent, 0xB0))
+                                }
+                            })
+                        }
+                    }
+                }
+                is Item.Action -> TextView(this).apply {
+                    text = item.label
+                    gravity = android.view.Gravity.CENTER
+                    typeface = face; textSize = 18f; letterSpacing = minOf(h.letterSpacing + 0.04f, 0.12f)
+                    setTextColor(if (Color.luminance(theme.accent) > 0.5f) Color.BLACK else Color.WHITE)
+                    setPadding(px(14f), px(13f), px(14f), px(13f))
+                    background = StateListDrawable().apply {
+                        addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                            setColor(withAlpha(theme.accent, 0xB0)); cornerRadius = 26 * dp
+                        })
+                        addState(intArrayOf(), GradientDrawable().apply {
+                            setColor(theme.accent); cornerRadius = 26 * dp
+                        })
+                    }
+                    setOnClickListener { pop(this); item.onTap() }
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                        setMargins(px(10f), px(8f), px(10f), px(10f))
+                    }
+                }
+                is Item.Row -> {
+                    val place = item.place
+                    val i = rowIndex++
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding(px(10f), px(9f), px(6f), px(9f))
+                        background = pressBg()
+                        setOnClickListener { item.onTap() }
+                        item.onLong?.let { l -> setOnLongClickListener { l(); true } }
+                        // Accent tick on the left of each result.
+                        addView(View(this@MainActivity).apply {
+                            setBackgroundColor(if (item.top) theme.accent else withAlpha(theme.accent, 0x70))
+                            layoutParams = LinearLayout.LayoutParams(px(3f), px(30f)).apply { marginEnd = px(12f) }
+                        })
+                        val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                        col.addView(TextView(this@MainActivity).apply {
+                            text = place.name
+                            setTextColor(h.text); typeface = face; textSize = 17f; maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            letterSpacing = minOf(h.letterSpacing, 0.04f)
+                            setShadowLayer(4 * dp, 0f, 1 * dp, shadow)
+                        })
+                        val detour = place.detourS?.let { "+${Math.ceil(it / 60.0).toInt()} min" }
+                        val detail = listOfNotNull(detour, place.distanceM?.let(::formatDistance), place.address.ifBlank { null })
+                            .joinToString("  ·  ")
+                        if (detail.isNotBlank()) col.addView(TextView(this@MainActivity).apply {
+                            text = detail
+                            setTextColor(h.hint); typeface = plain; textSize = 13.5f; maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        })
+                        addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                        if (item.stopChip) addView(TextView(this@MainActivity).apply {
+                            text = "+ STOP"; typeface = face; textSize = 12.5f; letterSpacing = 0.08f
+                            setTextColor(theme.accent)
+                            setPadding(px(10f), px(8f), px(10f), px(8f))
+                            background = GradientDrawable().apply {
+                                cornerRadius = 16 * dp; setStroke(px(1.5f), withAlpha(theme.accent, 0xB0))
+                            }
+                            setOnClickListener { pop(this); addStop(place) }
+                        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = px(6f) })
+                        // Star: tap to save / unsave; pops when toggled.
+                        if (item.showStar) addView(TextView(this@MainActivity).apply {
+                            fun paint() {
+                                val on = Favorites.contains(place)
+                                text = if (on) "★" else "☆"
+                                setTextColor(if (on) theme.accent else h.hint)
+                            }
+                            paint()
+                            textSize = 22f
+                            gravity = android.view.Gravity.CENTER
+                            setPadding(px(10f), 0, px(8f), 0)
+                            setOnClickListener {
+                                val on = Favorites.toggle(place)
+                                paint(); pop(this)
+                                banner(if (on) "Saved ${place.name}" else "Removed ${place.name}")
+                            }
+                        })
+                        if (item.top && item.showStar && !item.stopChip && place.detourS == null) addView(TextView(this@MainActivity).apply {
+                            text = "↵"; setTextColor(theme.accent); textSize = 18f; typeface = face
+                            setPadding(px(4f), 0, px(4f), 0)
+                        })
+                    }
+                }
+            }
+            panel.addView(v)
+            if (!animate) continue
+            // Rows ripple in one after another.
+            val order = panel.childCount - 1
+            v.alpha = 0f
+            v.translationY = 10 * dp
+            v.animate().alpha(1f).translationY(0f).setStartDelay(order * 35L).setDuration(220)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+        }
+        HudAnim.hide(buttons, toDy = 10f)
+        val origin = panelOrigin
+        panelOrigin = null
+        val hidden = panel.visibility != View.VISIBLE || panel.getTag(R.id.hud_anim_target) == false
+        if (hidden && origin != null && animate) revealFrom(panel, origin) else HudAnim.show(panel, fromDy = 10f)
+    }
+
+    // --- Origin-aware motion --------------------------------------------------------------
+
+    /** Window point the next panel should grow out of (button, tap point, map icon). */
+    private var panelOrigin: android.graphics.PointF? = null
+
+    private fun originOf(v: View): android.graphics.PointF {
+        val o = IntArray(2).also { v.getLocationInWindow(it) }
+        return android.graphics.PointF(o[0] + v.width / 2f, o[1] + v.height / 2f)
+    }
+
+    /** Circular reveal centered on [origin] (window coords), like the panel bursts out of it. */
+    private fun revealFrom(panel: View, origin: android.graphics.PointF) {
+        panel.animate().cancel()
+        panel.setTag(R.id.hud_anim_target, true)
+        panel.alpha = 1f; panel.translationY = 0f
+        panel.visibility = View.VISIBLE
+        panel.post {
+            val loc = IntArray(2).also { panel.getLocationInWindow(it) }
+            val cx = (origin.x - loc[0]).toInt().coerceIn(0, panel.width)
+            val cy = (origin.y - loc[1]).toInt().coerceIn(0, panel.height)
+            val r = kotlin.math.hypot(maxOf(cx, panel.width - cx).toDouble(), maxOf(cy, panel.height - cy).toDouble()).toFloat()
+            runCatching {
+                android.view.ViewAnimationUtils.createCircularReveal(panel, cx, cy, 0f, r).apply {
+                    duration = 420; interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+                }.start()
+            }
+        }
+    }
+
+    /** Open a screen with a clip-reveal that starts from the view you tapped. */
+    private fun openFrom(v: View, cls: Class<*>, extra: (Intent.() -> Unit)? = null) {
+        val opts = android.app.ActivityOptions.makeClipRevealAnimation(v, 0, 0, v.width, v.height)
+        startActivity(Intent(this, cls).apply { extra?.invoke(this) }, opts.toBundle())
+    }
+
+    // --- Menu ---------------------------------------------------------------------------
+
+    private var menuView: View? = null
+
+    /** Pop-up menu that unfolds from the Menu button's corner; items cascade in. */
+    private fun showMenu(anchor: View) {
+        if (menuView != null) { closeMenu(); return }
+        val theme = MapTheme.current
+        val h = theme.hud
+        val dp = resources.displayMetrics.density
+        fun px(v: Float) = (v * dp).toInt()
+        fun withAlpha(c: Int, a: Int) = (c and 0x00FFFFFF) or (a shl 24)
+        val face = Typeface.create(if (h.serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.BOLD)
+        val root = findViewById<FrameLayout>(R.id.root)
+        val routing = NavState.route.value != null
+
+        val scrim = FrameLayout(this).apply { isClickable = true; setOnClickListener { closeMenu() } }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(6f), px(6f), px(6f), px(6f))
+            background = GradientDrawable().apply {
+                setColor(h.card or 0xFF000000.toInt()); cornerRadius = (h.radiusDp + 10f) * dp
+                setStroke(px(1.2f), withAlpha(theme.accent, 0x99))
+            }
+            elevation = 18 * dp
+            isClickable = true
+        }
+        data class M(val icon: String, val label: String, val sub: String?, val go: (View) -> Unit)
+        val items = buildList {
+            add(M("🏁", "Ride", if (routing) "Live trip details" else "Trip history & totals") {
+                openFrom(it, dev.austin.gamemaps.ui.DashboardActivity::class.java) })
+            if (routing) add(M("💬", "Text my ETA", Places.etaName?.let { "to $it" } ?: "Pick who gets it") {
+                dev.austin.gamemaps.ui.EtaSheet.show(this@MainActivity, anchor) { m -> banner(m) } })
+            add(M("⌂", "Saved places", "Home, work, favorites") {
+                openFrom(it, dev.austin.gamemaps.ui.PlacesActivity::class.java) })
+            add(M("⚙", "Options", "Themes, voice, units, route") {
+                openFrom(it, SettingsActivity::class.java) })
+        }
+        items.forEachIndexed { i, m ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(px(12f), px(10f), px(18f), px(10f))
+                background = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                        setColor(withAlpha(theme.accent, 0x40)); cornerRadius = (h.radiusDp + 6f) * dp
+                    })
+                    addState(intArrayOf(), ColorDrawable(0))
+                }
+                setOnClickListener { v -> closeMenu(); m.go(v) }
+            }
+            row.addView(TextView(this).apply {
+                text = m.icon; textSize = 19f; setTextColor(theme.accent); gravity = android.view.Gravity.CENTER
+            }, LinearLayout.LayoutParams(px(34f), -2).apply { marginEnd = px(10f) })
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(TextView(this).apply { text = m.label; textSize = 17f; typeface = face; setTextColor(h.text) })
+            m.sub?.let { col.addView(TextView(this).apply { text = it; textSize = 12.5f; setTextColor(h.hint) }) }
+            row.addView(col)
+            card.addView(row)
+            row.alpha = 0f; row.translationX = 24 * dp
+            row.animate().alpha(1f).translationX(0f).setStartDelay(90L + i * 50L).setDuration(260)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+        }
+        // Sit just above the button, right-aligned with it.
+        val a = IntArray(2).also { anchor.getLocationInWindow(it) }
+        val r = IntArray(2).also { root.getLocationInWindow(it) }
+        val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.END).apply {
+            rightMargin = (root.width - (a[0] - r[0] + anchor.width)).coerceAtLeast(px(8f))
+            bottomMargin = (root.height - (a[1] - r[1])) + px(6f)
+        }
+        scrim.addView(card, lp)
+        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+        menuView = scrim
+        card.alpha = 0f; card.scaleX = 0.5f; card.scaleY = 0.5f
+        card.post {
+            card.pivotX = card.width.toFloat(); card.pivotY = card.height.toFloat() // the button's corner
+            card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(300)
+                .setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
+        }
+    }
+
+    private fun closeMenu() {
+        val m = menuView ?: return
+        menuView = null
+        val card = (m as FrameLayout).getChildAt(0)
+        card.animate().alpha(0f).scaleX(0.7f).scaleY(0.7f).setDuration(160)
+            .withEndAction { findViewById<FrameLayout>(R.id.root).removeView(m) }.start()
+    }
+
+    // --- Search bar expand --------------------------------------------------------------
+
+    private var touchX = -1f
+
+    /** Focusing search: the underline sweeps out from your finger, the bar lifts, the scrim deepens. */
+    private fun setupSearchExpand(search: EditText) {
+        val line = findViewById<View>(R.id.search_line)
+        val bar = findViewById<View>(R.id.search_bar)
+        val scrim = findViewById<View>(R.id.bottom_scrim)
+        val dp = resources.displayMetrics.density
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        search.setOnTouchListener { v, e ->
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) touchX = e.x + v.left
+            false
+        }
+        val focusChange = search.onFocusChangeListener
+        search.setOnFocusChangeListener { v, has ->
+            focusChange?.onFocusChange(v, has)
+            line.pivotX = if (has && touchX >= 0) touchX.coerceIn(0f, line.width.toFloat()) else 0f
+            line.animate().cancel()
+            if (has) {
+                line.scaleX = 0.05f
+                line.animate().scaleX(1f).scaleY(1.8f).setDuration(420)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(2.2f)).start()
+                bar.animate().translationY(-3 * dp).setDuration(260).start()
+                scrim.pivotY = scrim.height.toFloat()
+                scrim.animate().scaleY(1.35f).setDuration(320).start()
+                search.hint = if (pickingFor != null) search.hint else "Place, address, or category"
+            } else {
+                line.animate().scaleY(1f).setDuration(220).start()
+                bar.animate().translationY(0f).setDuration(220).start()
+                scrim.animate().scaleY(1f).setDuration(260).start()
+                if (pickingFor == null) search.hint = "Where to?"
+            }
+            touchX = -1f
+        }
+    }
+
+    // --- Landscape ----------------------------------------------------------------------
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyOrientation()
+        // Map view resized: re-frame the camera on you.
+        findViewById<View>(R.id.root).post {
+            val s = style; val m = map; val loc = NavState.location.value
+            if (s != null && m != null && loc != null && following) {
+                MapStyler.resetCamera(m)
+                MapStyler.updatePlayer(s, m, loc, NavState.heading, padding = camPadding())
+            }
+        }
+    }
+
+    /** Sideways: search + results take the left column; speedometer moves to the right. */
+    private fun applyOrientation() {
+        val land = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val dp = resources.displayMetrics.density
+        val sideW = (420 * dp).toInt()
+        findViewById<View>(R.id.bottom_controls).layoutParams =
+            (findViewById<View>(R.id.bottom_controls).layoutParams as FrameLayout.LayoutParams).apply {
+                width = if (land) sideW else FrameLayout.LayoutParams.MATCH_PARENT
+                gravity = android.view.Gravity.BOTTOM or android.view.Gravity.START
+            }
+        findViewById<View>(R.id.top_hud).layoutParams =
+            (findViewById<View>(R.id.top_hud).layoutParams as FrameLayout.LayoutParams).apply {
+                width = if (land) (480 * dp).toInt() else FrameLayout.LayoutParams.MATCH_PARENT
+            }
+        findViewById<View>(R.id.speed).layoutParams =
+            (findViewById<View>(R.id.speed).layoutParams as FrameLayout.LayoutParams).apply {
+                gravity = android.view.Gravity.BOTTOM or (if (land) android.view.Gravity.END else android.view.Gravity.START)
+                bottomMargin = (if (land) 12 * dp else 140 * dp).toInt()
+            }
+        findViewById<View>(R.id.recenter).layoutParams =
+            (findViewById<View>(R.id.recenter).layoutParams as FrameLayout.LayoutParams).apply {
+                bottomMargin = (if (land) 100 * dp else 150 * dp).toInt()
+            }
+        // The arrival card stays centered; cap its width so it doesn't stretch across a wide screen.
+        findViewById<View>(R.id.arrival).layoutParams =
+            (findViewById<View>(R.id.arrival).layoutParams as FrameLayout.LayoutParams).apply {
+                width = if (land) (560 * dp).toInt() else FrameLayout.LayoutParams.MATCH_PARENT
+                gravity = android.view.Gravity.CENTER
+            }
+        findViewById<View>(R.id.root).requestLayout()
+    }
+
+    // --- Tap a map icon ---
+
+    /** What each icon class is, in words. */
+    private val poiLabels = mapOf(
+        "fuel" to "⛽  Gas station", "restaurant" to "🍴  Restaurant", "fast_food" to "🍔  Fast food",
+        "cafe" to "☕  Café", "bakery" to "🥐  Bakery", "ice_cream" to "🍦  Ice cream", "bar" to "🍸  Bar",
+        "beer" to "🍺  Pub / brewery", "grocery" to "🛒  Grocery", "shop" to "🛍  Shop",
+        "clothing_store" to "👕  Clothing store", "alcohol_shop" to "🍾  Liquor store", "lodging" to "🛏  Hotel",
+        "bank" to "🏦  Bank", "atm" to "🏧  ATM", "hospital" to "🏥  Hospital", "pharmacy" to "💊  Pharmacy",
+        "police" to "🚓  Police", "museum" to "🏛  Museum", "attraction" to "📍  Attraction",
+        "monument" to "🗿  Monument", "theatre" to "🎭  Theater", "railway" to "🚆  Train station",
+        "parking" to "🅿  Parking",
+    )
+    private var poiOpen: Place? = null
+
+    private fun onMapTap(m: MapLibreMap, latLng: org.maplibre.android.geometry.LatLng): Boolean {
+        val pt = m.projection.toScreenLocation(latLng)
+        val r = 22 * resources.displayMetrics.density
+        // Previewing routes: tap one of the faded lines to pick it.
+        if (NavState.preview.value != null) {
+            val hit = m.queryRenderedFeatures(
+                android.graphics.RectF(pt.x - r, pt.y - r, pt.x + r, pt.y + r), MapStyler.ALT_LAYER,
+            ).firstOrNull { it.hasProperty("i") }
+            if (hit != null) { NavState.selectPreview(hit.getNumberProperty("i").toInt()); return true }
+        }
+        val feature = m.queryRenderedFeatures(
+            android.graphics.RectF(pt.x - r, pt.y - r, pt.x + r, pt.y + r), "poi-icons", "poi-parking",
+        ).minByOrNull { f ->
+            val g = f.geometry() as? Point ?: return@minByOrNull Float.MAX_VALUE
+            val sp = m.projection.toScreenLocation(org.maplibre.android.geometry.LatLng(g.latitude(), g.longitude()))
+            (sp.x - pt.x) * (sp.x - pt.x) + (sp.y - pt.y) * (sp.y - pt.y)
+        }
+        val point = feature?.geometry() as? Point
+        if (feature == null || point == null) {
+            if (poiOpen != null) { poiOpen = null; closePanel() }
+            return false
+        }
+        val cls = feature.getStringProperty("class").orEmpty()
+        val label = poiLabels[cls] ?: cls.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        val name = listOf("name:en", "name_en", "name").firstNotNullOfOrNull { k ->
+            if (feature.hasProperty(k)) feature.getStringProperty(k)?.ifBlank { null } else null
+        } ?: label.substringAfter("  ")
+        val place = Place(name, "", point, here()?.let { SearchClient.distance(it, point) })
+        panelOrigin = android.graphics.PointF(pt.x, pt.y) // grows out of the icon you tapped
+        showPoiCard(place, label)
+        // Fill in the street address once it's looked up.
+        lifecycleScope.launch {
+            val addr = try { SearchClient.reverse(point) } catch (_: Exception) { null } ?: return@launch
+            if (poiOpen == place) showPoiCard(place.copy(address = addr), label, animate = false)
+        }
+        return true
+    }
+
+    private fun showPoiCard(place: Place, label: String, animate: Boolean = true) {
+        poiOpen = if (animate) place else poiOpen
+        val routing = NavState.route.value != null
+        val chips = mutableListOf(Item.Chip("Go  ›", strong = true) { poiOpen = null; pick(place, setTarget = false) })
+        if (routing) chips += Item.Chip("+ Add stop") { poiOpen = null; addStop(place) }
+        chips += Item.Chip(if (Favorites.contains(place)) "★ Saved" else "☆ Save") {
+            val on = Favorites.toggle(place)
+            banner(if (on) "Saved ${place.name}" else "Removed ${place.name}")
+            showPoiCard(place, label, animate = false)
+        }
+        showPanel(listOf(
+            Item.Header(label.uppercase(), onClose = { poiOpen = null; closePanel() }),
+            Item.Row(place, onTap = { poiOpen = null; pick(place, setTarget = false) }, top = true, showStar = false),
+            Item.Chips(chips),
+        ), animate = animate)
+    }
+
+    /** Speedometer: shown with a GPS fix, hidden behind the panel or when turned off. */
+    private fun refreshSpeed() {
+        val v = findViewById<SpeedView>(R.id.speed)
+        val loc = NavState.location.value
+        v.update(loc?.takeIf { it.hasSpeed() }?.speed?.toDouble() ?: loc?.let { 0.0 }, NavState.speedLimitKmh.value)
+        HudAnim.setShown(v, Settings.speedometer.value && loc != null && !panelOpen, dy = 12f)
+    }
+
+    /** ☆/★ on the turn card for the place you're heading to. */
+    private fun refreshSaveStar() {
+        val star = findViewById<TextView>(R.id.save_dest)
+        val p = currentPlace
+        star.visibility = if (p != null && NavState.route.value != null) View.VISIBLE else View.GONE
+        if (p != null) {
+            val on = Favorites.contains(p)
+            star.text = if (on) "★" else "☆"
+            star.setTextColor(if (on) MapTheme.current.accent else MapTheme.current.hud.text)
+        }
+    }
+
+    private fun hasCompass() = MapTheme.current.compass != Compass.NONE
+
+    private fun banner(text: String) = HudAnim.flash(findViewById(R.id.banner), text)
+
+    private fun updateCompass() {
+        val compass = findViewById<CompassView>(R.id.compass)
+        if (compass.visibility != View.VISIBLE) return
+        val here = NavState.location.value
+        val dest = NavState.route.value?.points?.lastOrNull()
+        val destBearing = if (here != null && dest != null) {
+            val to = android.location.Location("").apply { latitude = dest.latitude(); longitude = dest.longitude() }
+            (here.bearingTo(to) + 360f) % 360f
+        } else null
+        val heading = NavState.heading
+        compass.update(heading, if (Settings.northUp.value) 0f else heading, destBearing)
+    }
+
+    /** Push the player arrow below center so you see more road ahead (and clear the turn card). */
+    /** Arrow a bit below center; lower still in the driving view so you see more road ahead. */
+    private fun camPadding(): DoubleArray? = mapView.height.takeIf { it > 0 }?.let {
+        val driving = Settings.drivingView.value && NavState.route.value != null
+        doubleArrayOf(0.0, it * (if (driving) 0.42 else 0.25), 0.0, 0.0)
+    }
+
+    private fun requestPermsOrStart() {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+        if (fine == PackageManager.PERMISSION_GRANTED) {
+            startLocation()
+            return
+        }
+        val perms = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        )
+        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
+        permLauncher.launch(perms.toTypedArray())
+    }
+
+    private fun startLocation() {
+        if (locationAcquired) return
+        locationAcquired = true
+        LocationService.acquire(this)
+    }
+
+    override fun onStart() { super.onStart(); mapView.onStart() }
+    override fun onResume() { super.onResume(); mapView.onResume() }
+    override fun onPause() { mapView.onPause(); super.onPause() }
+    override fun onStop() { mapView.onStop(); super.onStop() }
+    override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState); mapView.onSaveInstanceState(outState)
+    }
+    override fun onDestroy() {
+        mapView.onDestroy()
+        if (locationAcquired && !isChangingConfigurations) LocationService.release(this)
+        super.onDestroy()
+    }
+}
