@@ -161,8 +161,9 @@ class MainActivity : ComponentActivity() {
         search.setOnEditorActionListener { _, id, _ ->
             if (id == EditorInfo.IME_ACTION_GO) { submit(); true } else false
         }
-        clear.setOnClickListener { NavState.clear() }
-        findViewById<View>(R.id.cancel).setOnClickListener { NavState.clear() }
+        clear.setOnClickListener { endRoute() }
+        findViewById<View>(R.id.cancel).setOnClickListener { endRoute() }
+        findViewById<View>(R.id.banner).setOnClickListener { undoEndRoute() }
         faster.setOnClickListener {
             faster.isEnabled = false
             faster.text = "Checking…"
@@ -191,6 +192,7 @@ class MainActivity : ComponentActivity() {
         distance.setOnClickListener { openFrom(it, dev.austin.gamemaps.ui.DashboardActivity::class.java) }
         setupSearchExpand(search)
         applyOrientation()
+        onBackPressedDispatcher.addCallback(this, routeBack)
         onBackPressedDispatcher.addCallback(this, previewBack)
 
         lifecycleScope.launch {
@@ -227,10 +229,20 @@ class MainActivity : ComponentActivity() {
                         style?.let { MapStyler.updateRoute(it, r) }
                         // Route buttons pop in one after another (and leave in reverse).
                         HudAnim.setShown(clear, r != null, dy = 14f, delay = if (r != null) 60 else 0)
-                        HudAnim.setShown(faster, r != null, dy = 14f, delay = if (r != null) 120 else 40)
-                        HudAnim.setShown(addStopBtn, r != null, dy = 14f, delay = if (r != null) 180 else 80)
+                        // On foot (walking back to the car) there's no traffic to beat and no stops.
+                        val driving = r != null && !NavState.walking
+                        HudAnim.setShown(faster, driving, dy = 14f, delay = if (r != null) 120 else 40)
+                        HudAnim.setShown(addStopBtn, driving, dy = 14f, delay = if (r != null) 180 else 80)
+                        routeBack.isEnabled = r != null
                         if (r == null && alongCategory != null) { alongCategory = null; closePanel() }
                         updateCompass()
+                    }
+                }
+                launch {
+                    // Parked car: marker on the map, and keep its card fresh (address arrives late).
+                    dev.austin.gamemaps.nav.Parking.spot.collect { spot ->
+                        style?.let { MapStyler.updateParked(it) }
+                        if (parkedOpen) { if (spot != null) showParkedCard(animate = false) else closePanel() }
                     }
                 }
                 launch {
@@ -317,6 +329,16 @@ class MainActivity : ComponentActivity() {
 
     /** An address/place handed over by another app (Contacts, Messages, a share, a geo: link). */
     private fun handleExternal(intent: Intent?) {
+        // Tapped a commute heads-up: show the routes to Work / Home.
+        if (intent?.action == dev.austin.gamemaps.nav.Commute.ACTION_GO) {
+            val place = if (intent.getStringExtra(dev.austin.gamemaps.nav.Commute.EXTRA_PLACE) == "home") Places.home.value else Places.work.value
+            intent.action = null
+            if (place != null) lifecycleScope.launch {
+                if (NavState.awaitFix() == null) { banner("Waiting for GPS…"); return@launch }
+                pick(place, setTarget = false)
+            }
+            return
+        }
         val target = dev.austin.gamemaps.nav.ExternalNav.parse(intent) ?: return
         intent?.action = null; intent?.data = null // don't re-run on rotation/recreate
         banner("Finding it…")
@@ -407,7 +429,7 @@ class MainActivity : ComponentActivity() {
         }
         val st = dev.austin.gamemaps.nav.Stats
         findViewById<TextView>(R.id.arrival_total).apply {
-            text = "All-time   ·   ${formatDistance(st.meters)}   ·   ${st.trips} trip${if (st.trips == 1) "" else "s"}   ·   " +
+            text = "🅿 Parking spot saved\nAll-time   ·   ${formatDistance(st.meters)}   ·   ${st.trips} trip${if (st.trips == 1) "" else "s"}   ·   " +
                 "top ${dev.austin.gamemaps.nav.displaySpeed(st.topSpeedMs)} ${unit.lowercase()}"
             typeface = plain; setTextColor(h.hint)
         }
@@ -550,6 +572,33 @@ class MainActivity : ComponentActivity() {
                 setShadowLayer(6 * dp, 0f, 1 * dp, shadow)
             }
         }
+        // Ending a route is always one obvious tap: a red pill in the button row and a red ✕ on the turn card.
+        val danger = dangerColor(base)
+        findViewById<TextView>(R.id.clear).apply {
+            text = "✕  End"
+            setTextColor(danger)
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                    setColor(withAlpha(danger, 0x55)); cornerRadius = 22 * dp
+                })
+                addState(intArrayOf(), android.graphics.drawable.InsetDrawable(GradientDrawable().apply {
+                    setColor(withAlpha(base, 0xC8)); cornerRadius = 22 * dp
+                    setStroke((1.5f * dp).toInt(), withAlpha(danger, 0xCC))
+                }, 0, (6 * dp).toInt(), 0, (6 * dp).toInt()))
+            }
+        }
+        findViewById<TextView>(R.id.cancel).apply {
+            setTextColor(danger)
+            background = android.graphics.drawable.InsetDrawable(StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL; setColor(withAlpha(danger, 0x66))
+                })
+                addState(intArrayOf(), GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL; setColor(withAlpha(danger, 0x24))
+                    setStroke((1.5f * dp).toInt(), withAlpha(danger, 0xB0))
+                })
+            }, (5 * dp).toInt())
+        }
         findViewById<EditText>(R.id.search).setHintTextColor(h.hint)
         findViewById<android.widget.ImageView>(R.id.mic).setColorFilter(theme.accent)
         // Re-center floats over the open map, so it gets a soft pill to stay readable.
@@ -647,7 +696,13 @@ class MainActivity : ComponentActivity() {
         val items = mutableListOf<Item>(Item.Chips(listOf(
             shortcut("⌂ Home", "home", home), shortcut("◆ Work", "work", work),
             Item.Chip("✎ Edit") { openFrom(findViewById(R.id.search_bar), dev.austin.gamemaps.ui.PlacesActivity::class.java) },
-        )))
+        ) + listOfNotNull(dev.austin.gamemaps.nav.Parking.spot.value?.let { spot ->
+            val d = here?.let { h -> formatDistance(SearchClient.distance(h, spot.point)) }.orEmpty()
+            Item.Chip("🅿 Car  $d".trim(), strong = true) {
+                findViewById<EditText>(R.id.search).clearFocus()
+                showParkedCard()
+            }
+        })))
         val favs = Favorites.withDistance(here)
         if (favs.isNotEmpty()) {
             items += Item.Header("★  FAVORITES")
@@ -778,6 +833,87 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // --- Ending a route ----------------------------------------------------------------------
+
+    /** Red that reads on this theme's card color (softer on dark, deeper on parchment). */
+    private fun dangerColor(card: Int) =
+        if (Color.luminance(card or 0xFF000000.toInt()) > 0.5f) 0xFFB3261E.toInt() else 0xFFFF6B5E.toInt()
+
+    /** One tap ends the route; the banner offers Undo for a few seconds in case it was a slip. */
+    private fun endRoute() {
+        if (NavState.route.value == null) return
+        val name = NavState.destinationName
+        NavState.clear()
+        val msg = android.text.SpannableStringBuilder(if (name != null) "Route to $name ended" else "Route ended")
+        msg.setSpan(android.text.style.ForegroundColorSpan(MapTheme.current.hud.text), 0, msg.length, 0)
+        msg.append("     ↩ UNDO")
+        HudAnim.flash(findViewById(R.id.banner), msg, holdMs = 7000)
+    }
+
+    private fun undoEndRoute() {
+        if (!NavState.canUndoEnd) return
+        if (NavState.undoEnd()) banner("Route restored")
+    }
+
+    private var backArmedAt = 0L
+    /** Back while navigating: ask once, end on the second press (so a stray Back can't kill the trip). */
+    private val routeBack = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (menuView != null) { closeMenu(); return }
+            if (panelOpen) { findViewById<EditText>(R.id.search).clearFocus(); closePanel(); return }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - backArmedAt < 3500) { backArmedAt = 0; endRoute() }
+            else { backArmedAt = now; banner("Press back again to end the route") }
+        }
+    }
+
+    // --- Parked car --------------------------------------------------------------------------
+
+    private var parkedOpen = false
+
+    private fun parkHere() {
+        val h = here() ?: run { banner("No GPS fix yet"); return }
+        dev.austin.gamemaps.nav.Parking.save(h, auto = false)
+        banner("🅿 Parking spot saved")
+    }
+
+    /** Where the car is, how long ago, and one tap to walk back to it. */
+    private fun showParkedCard(animate: Boolean = true) {
+        val spot = dev.austin.gamemaps.nav.Parking.spot.value ?: return
+        val dist = here()?.let { formatDistance(SearchClient.distance(it, spot.point)) + " away" }
+        val items = mutableListOf<Item>(Item.Header("🅿  YOUR CAR", onClose = { closePanel() }))
+        items += Item.Hint(listOfNotNull(
+            listOfNotNull("Parked ${spot.ago()}", dist).joinToString("  ·  "),
+            spot.address.ifBlank { null },
+        ).joinToString("\n"))
+        items += Item.Action("🚶  WALK TO MY CAR") { walkToCar() }
+        items += Item.Chips(listOf(
+            Item.Chip("Show on map") {
+                map?.let { m -> following = false; HudAnim.setShown(findViewById(R.id.recenter), true, dy = 12f); MapStyler.lookAt(m, spot.point) }
+            },
+            Item.Chip("Parked here instead") { parkHere() },
+            Item.Chip("Forget") { dev.austin.gamemaps.nav.Parking.clear(); banner("Parking spot cleared") },
+        ))
+        showPanel(items, animate)
+        parkedOpen = true
+    }
+
+    private fun walkToCar() {
+        val spot = dev.austin.gamemaps.nav.Parking.spot.value ?: return
+        closePanel()
+        banner("Finding the way back…")
+        lifecycleScope.launch {
+            try {
+                NavState.walkTo(spot.asPlace(here()))
+                currentPlace = null; refreshSaveStar()
+                val mins = NavState.route.value?.let { Math.ceil(it.durationS / 60.0).toInt() }
+                banner("Walking to your car" + (mins?.let { " · $it min" } ?: ""))
+            } catch (e: Exception) {
+                banner(e.message ?: "Couldn't find a way back")
+            }
+        }
+    }
+
     // --- Route preview -----------------------------------------------------------------------
 
     private var previewFor: Place? = null
@@ -839,6 +975,7 @@ class MainActivity : ComponentActivity() {
 
     private fun closePanel() {
         poiOpen = null
+        parkedOpen = false
         shownPlaces = emptyList()
         showPanel(emptyList())
     }
@@ -847,6 +984,7 @@ class MainActivity : ComponentActivity() {
     private fun showPanel(items: List<Item>, animate: Boolean = true) {
         val panel = findViewById<LinearLayout>(R.id.suggestions)
         val buttons = findViewById<View>(R.id.button_row)
+        parkedOpen = false
         panelOpen = items.isNotEmpty()
         refreshSpeed()
         if (items.isEmpty()) {
@@ -1135,12 +1273,17 @@ class MainActivity : ComponentActivity() {
             elevation = 18 * dp
             isClickable = true
         }
-        data class M(val icon: String, val label: String, val sub: String?, val go: (View) -> Unit)
+        data class M(val icon: String, val label: String, val sub: String?, val danger: Boolean = false, val go: (View) -> Unit)
+        val danger = dangerColor(h.card)
+        val parked = dev.austin.gamemaps.nav.Parking.spot.value
         val items = buildList {
+            if (routing) add(M("✕", "End route", NavState.destinationName?.let { "Stop heading to $it" }, danger = true) { endRoute() })
             add(M("🏁", "Ride", if (routing) "Live trip details" else "Trip history & totals") {
                 openFrom(it, dev.austin.gamemaps.ui.DashboardActivity::class.java) })
             if (routing) add(M("💬", "Text my ETA", Places.etaName?.let { "to $it" } ?: "Pick who gets it") {
                 dev.austin.gamemaps.ui.EtaSheet.show(this@MainActivity, anchor) { m -> banner(m) } })
+            if (parked != null) add(M("🅿", "Find my car", "Parked ${parked.ago()}") { showParkedCard() })
+            else add(M("🅿", "Save parking spot", "Remember where the car is") { parkHere() })
             add(M("⌂", "Saved places", "Home, work, favorites") {
                 openFrom(it, dev.austin.gamemaps.ui.PlacesActivity::class.java) })
             add(M("⚙", "Options", "Themes, voice, units, route") {
@@ -1160,10 +1303,10 @@ class MainActivity : ComponentActivity() {
                 setOnClickListener { v -> closeMenu(); m.go(v) }
             }
             row.addView(TextView(this).apply {
-                text = m.icon; textSize = 19f; setTextColor(theme.accent); gravity = android.view.Gravity.CENTER
+                text = m.icon; textSize = 19f; setTextColor(if (m.danger) danger else theme.accent); gravity = android.view.Gravity.CENTER
             }, LinearLayout.LayoutParams(px(34f), -2).apply { marginEnd = px(10f) })
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(TextView(this).apply { text = m.label; textSize = 17f; typeface = face; setTextColor(h.text) })
+            col.addView(TextView(this).apply { text = m.label; textSize = 17f; typeface = face; setTextColor(if (m.danger) danger else h.text) })
             m.sub?.let { col.addView(TextView(this).apply { text = it; textSize = 12.5f; setTextColor(h.hint) }) }
             row.addView(col)
             card.addView(row)
@@ -1300,6 +1443,13 @@ class MainActivity : ComponentActivity() {
     private fun onMapTap(m: MapLibreMap, latLng: org.maplibre.android.geometry.LatLng): Boolean {
         val pt = m.projection.toScreenLocation(latLng)
         val r = 22 * resources.displayMetrics.density
+        // The parked-car marker opens its card.
+        if (dev.austin.gamemaps.nav.Parking.spot.value != null && m.queryRenderedFeatures(
+                android.graphics.RectF(pt.x - r, pt.y - r, pt.x + r, pt.y + r), MapStyler.PARK_LAYER).isNotEmpty()) {
+            panelOrigin = android.graphics.PointF(pt.x, pt.y)
+            showParkedCard()
+            return true
+        }
         // Previewing routes: tap one of the faded lines to pick it.
         if (NavState.preview.value != null) {
             val hit = m.queryRenderedFeatures(

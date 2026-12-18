@@ -69,6 +69,9 @@ object MapStyler {
     private const val TRAFFIC_SRC = "traffic-src"
     private const val TRAFFIC_LAYER = "traffic"
     private const val DEST_SRC = "dest-src"
+    private const val PARK_SRC = "park-src"
+    /** Layer with the parked-car marker (tap it for the card). */
+    const val PARK_LAYER = "parked"
     private const val ALT_SRC = "alt-src"
     private const val ALT_LABEL_SRC = "alt-label-src"
     /** Layer holding the other route choices (tap one to pick it). */
@@ -90,6 +93,7 @@ object MapStyler {
             if (RouteClient.hasTraffic) addTraffic(style)
             style.addImage("player", ThemeArt.playerArrow(theme, density))
             style.addImage("dest", ThemeArt.destination(theme, density))
+            style.addImage("parked", ThemeArt.parked(theme, density))
             ThemeArt.poiIcons(theme, density).forEach { (name, bmp) -> style.addImage(name, bmp) }
             addPois(style)
             // Other route choices while previewing: same colors, faded, under the chosen one.
@@ -125,6 +129,12 @@ object MapStyler {
                     iconImage("dest"), iconAllowOverlap(true), iconIgnorePlacement(true),
                 )
             )
+            style.addSource(GeoJsonSource(PARK_SRC))
+            style.addLayer(
+                SymbolLayer(PARK_LAYER, PARK_SRC).withProperties(
+                    iconImage("parked"), iconAllowOverlap(true), iconIgnorePlacement(true),
+                )
+            )
             // Travel time bubbles on each choice ("18 min").
             style.addSource(GeoJsonSource(ALT_LABEL_SRC))
             style.addLayer(
@@ -146,6 +156,7 @@ object MapStyler {
                 )
             )
             applySettings(style)
+            updateParked(style)
             onReady(style)
         }
     }
@@ -244,6 +255,22 @@ object MapStyler {
                 .map { Feature.fromGeometry(it) }
             dest?.setGeoJson(FeatureCollection.fromFeatures(marks))
         }
+    }
+
+    /** Show (or remove) the parked-car marker. */
+    fun updateParked(style: Style) {
+        val src = style.getSourceAs<GeoJsonSource>(PARK_SRC) ?: return
+        val spot = dev.austin.gamemaps.nav.Parking.spot.value
+        if (spot == null) src.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+        else src.setGeoJson(Feature.fromGeometry(spot.point))
+    }
+
+    /** Glide to a point, flat and north-up (e.g. "show my car"). */
+    fun lookAt(map: MapLibreMap, p: Point, zoom: Double = 16.5) {
+        cams.remove(map)
+        map.animateCamera(CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder().target(LatLng(p.latitude(), p.longitude())).zoom(zoom).bearing(0.0).tilt(0.0).build()
+        ), 900)
     }
 
     /** Where to put a route's time label: the point farthest from the other choices. */

@@ -84,6 +84,28 @@ object RouteClient {
         if (hasTraffic) tomtomRoute(from, to, via) else osrmRoute(from, to, via)
 
     /**
+     * On-foot route (walking back to the parked car). TomTom's pedestrian profile with a key,
+     * otherwise the OpenStreetMap community foot router.
+     */
+    suspend fun walkRoute(from: Point, to: Point): Route = withContext(Dispatchers.IO) {
+        if (hasTraffic) {
+            val locs = "${from.latitude()},${from.longitude()}:${to.latitude()},${to.longitude()}"
+            val json = JSONObject(get(
+                "https://api.tomtom.com/routing/1/calculateRoute/$locs/json" +
+                    "?key=$tomtomKey&travelMode=pedestrian&instructionsType=text&language=en-US"
+            ))
+            parseTomTom(json.getJSONArray("routes").getJSONObject(0))
+        } else {
+            val coords = "${from.longitude()},${from.latitude()};${to.longitude()},${to.latitude()}"
+            val json = JSONObject(get(
+                "https://routing.openstreetmap.de/routed-foot/route/v1/foot/$coords?overview=full&geometries=geojson&steps=true"
+            ))
+            if (json.optString("code") != "Ok") error("Routing failed: ${json.optString("message")}")
+            parseOsrm(json.getJSONArray("routes").getJSONObject(0))
+        }
+    }
+
+    /**
      * Posted speed limit (km/h) of the road at [p], for when there's no route to read it from.
      * TomTom reverse geocode; null without a key or where the limit isn't known.
      */

@@ -18,7 +18,15 @@ class GameMapsApp : Application() {
         dev.austin.gamemaps.nav.Favorites.init(this)
         dev.austin.gamemaps.nav.Places.init(this)
         dev.austin.gamemaps.nav.Stats.init(this)
+        dev.austin.gamemaps.nav.Parking.init(this)
+        dev.austin.gamemaps.nav.Commute.init(this)
         Voice.init(this)
+
+        // Commute heads-up: keep the alarms armed, and re-arm when its switches change.
+        MainScope().launch {
+            combine(Settings.commuteMorning.flow, Settings.commuteEvening.flow) { a, b -> a to b }
+                .collect { dev.austin.gamemaps.nav.Commute.schedule(this@GameMapsApp) }
+        }
 
         // Changing a route option mid-trip re-routes right away.
         MainScope().launch {

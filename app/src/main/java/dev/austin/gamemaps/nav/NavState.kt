@@ -79,6 +79,18 @@ object NavState {
     private var refreshJob: Job? = null
     private const val REFRESH_MS = 5 * 60_000L
 
+    /** True while the route is on foot (walking back to the parked car). */
+    var walking = false
+        private set
+
+    /** A route you just ended, kept briefly so "Undo" can bring it back. */
+    private class Ended(
+        val route: Route, val destination: Point, val name: String?, val stops: List<Place>, val walking: Boolean,
+        val tripStartMs: Long, val tripMeters: Double, val tripTop: Double, val at: Long,
+    )
+    private var ended: Ended? = null
+    private const val UNDO_MS = 20_000L
+
     /** Last reliable heading in degrees; held while stopped so the map doesn't spin. */
     var heading = 0f
         private set
@@ -95,9 +107,11 @@ object NavState {
     private var lastEtaUpdateMs = 0L
 
     fun onLocation(loc: Location) {
-        if (loc.speed > 1.5f) {
+        if (loc.speed > (if (walking) 0.5f else 1.5f)) {
             val prev = lastMoved
             heading = when {
+                // On foot the GPS course is jumpy; go by where you actually moved.
+                walking -> if (prev != null && prev.distanceTo(loc) >= 5f) (prev.bearingTo(loc) + 360f) % 360f else heading
                 loc.hasBearing() && loc.bearing != 0f -> loc.bearing
                 // No GPS course (some chips at low speed, the emulator): derive it from movement.
                 prev != null && prev.distanceTo(loc) >= 5f -> prev.bearingTo(loc).let { (it + 360f) % 360f }
@@ -192,8 +206,27 @@ object NavState {
 
     fun cancelPreview() { _preview.value = null }
 
-    private fun begin(dest: Point, r: Route) {
+    /** Walk back to where the car is parked. */
+    suspend fun walkTo(place: Place) {
+        val here = _location.value?.toPoint() ?: error("No GPS fix yet")
+        val r = RouteClient.walkRoute(here, place.point)
+        destinationName = place.name
+        begin(place.point, r, onFoot = true)
+    }
+
+    /** Car route, or the walking one while on foot (stops don't apply to walks). */
+    private suspend fun routeFrom(here: Point, dest: Point, via: List<Point> = emptyList()): Route =
+        if (walking) RouteClient.walkRoute(here, dest) else RouteClient.route(here, dest, via)
+
+    private fun begin(dest: Point, r: Route, onFoot: Boolean = false) {
         _preview.value = null
+        ended = null
+        walking = onFoot
+        // Driving off from where you parked: the saved spot is done with.
+        if (!onFoot) Parking.spot.value?.let { p ->
+            val here = _location.value?.toPoint()
+            if (here != null && distanceM(here, p.point) < 200) Parking.clear()
+        }
         refreshJob?.cancel(); refreshJob = null
         destination = dest
         _stops.value = emptyList()
@@ -247,7 +280,7 @@ object NavState {
         val dest = destination ?: return
         val here = _location.value?.toPoint() ?: error("No GPS fix yet")
         val oldArrival = arrivalEpochMs
-        val fresh = RouteClient.route(here, dest, stopPoints())
+        val fresh = routeFrom(here, dest, stopPoints())
         val newArrival = System.currentTimeMillis() + (fresh.durationS * 1000).toLong()
         val savedMin = ((oldArrival - newArrival) / 60_000L).toInt()
         setRoute(fresh)
@@ -262,8 +295,14 @@ object NavState {
         if (destination != null && !rerouting) reroute(here)
     }
 
+    /** End the route. It can be brought back with [undoEnd] for a few seconds. */
     fun clear() {
         _preview.value = null
+        val r = _route.value; val d = destination
+        ended = if (r != null && d != null && !arrivedFired) Ended(
+            r, d, destinationName, _stops.value, walking, tripStartMs, tripMeters, tripTop, System.currentTimeMillis(),
+        ) else null
+        walking = false
         refreshJob?.cancel(); refreshJob = null
         destination = null
         destinationName = null
@@ -278,6 +317,20 @@ object NavState {
         _eta.value = null
     }
 
+    val canUndoEnd: Boolean get() = ended?.let { System.currentTimeMillis() - it.at < UNDO_MS } == true
+
+    /** Bring back the route that was just ended (same trip numbers). False if it's too late. */
+    fun undoEnd(): Boolean {
+        val e = ended?.takeIf { canUndoEnd } ?: return false
+        ended = null
+        destination = e.destination; destinationName = e.name; walking = e.walking
+        _stops.value = e.stops
+        tripStartMs = e.tripStartMs; tripMeters = e.tripMeters; tripTop = e.tripTop
+        tripLast = _location.value; arrivedFired = false
+        setRoute(e.route)
+        return true
+    }
+
     private fun setRoute(r: Route) {
         stepIndex = if (r.steps.size > 1) 1 else 0 // skip "depart"
         offRouteCount = 0
@@ -286,7 +339,7 @@ object NavState {
         _route.value = r
         _eta.value = formatEta(r)
         _location.value?.let { track(it, r) }
-        if (RouteClient.hasTraffic && refreshJob == null) startTrafficRefresh()
+        if (RouteClient.hasTraffic && refreshJob == null && !walking) startTrafficRefresh()
     }
 
     /**
@@ -302,7 +355,7 @@ object NavState {
                 if (rerouting) continue
                 try {
                     val oldArrival = arrivalEpochMs
-                    val fresh = RouteClient.route(here, dest, stopPoints())
+                    val fresh = routeFrom(here, dest, stopPoints())
                     val newArrival = System.currentTimeMillis() + (fresh.durationS * 1000).toLong()
                     val savedMin = ((oldArrival - newArrival) / 60_000L).toInt()
                     setRoute(fresh)
@@ -348,8 +401,16 @@ object NavState {
         _instruction.value = if (arrived) "You have arrived" else r.steps[stepIndex].text
         if (arrived && !arrivedFired) {
             arrivedFired = true
+            if (walking) {
+                // Back at the car: nothing to log, and the saved spot is done with.
+                Parking.clear()
+                _alerts.tryEmit("You're back at your car")
+                clear(); ended = null
+                return
+            }
             val trip = TripSummary(destinationName, System.currentTimeMillis() - tripStartMs, tripMeters, tripTop)
             Stats.record(trip)
+            Parking.save(here, auto = true)
             _arrived.tryEmit(trip)
         }
         _distanceToNext.value = if (arrived) null else d
@@ -456,7 +517,7 @@ object NavState {
         _instruction.value = "Recalculating…"
         scope.launch {
             try {
-                setRoute(RouteClient.route(from, dest, stopPoints()))
+                setRoute(routeFrom(from, dest, stopPoints()))
             } catch (_: Exception) {
                 // keep old route; will retry on next off-route streak
             } finally {

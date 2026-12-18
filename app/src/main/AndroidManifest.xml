@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Re-arm the commute heads-up after a restart -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Android Auto navigation app permissions -->
     <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES" />
@@ -70,6 +72,16 @@
             android:name=".nav.LocationService"
             android:exported="false"
             android:foregroundServiceType="location" />
+
+        <!-- Commute heads-up alarms (and re-arming them after a reboot or app update) -->
+        <receiver
+            android:name=".nav.CommuteReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".car.GameMapsCarAppService"

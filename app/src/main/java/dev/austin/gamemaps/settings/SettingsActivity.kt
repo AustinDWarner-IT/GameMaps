@@ -9,7 +9,11 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.austin.gamemaps.map.MapTheme
+import androidx.lifecycle.lifecycleScope
+import dev.austin.gamemaps.nav.Commute
 import dev.austin.gamemaps.nav.EtaShare
+import dev.austin.gamemaps.ui.withAlpha
+import kotlinx.coroutines.launch
 import dev.austin.gamemaps.nav.Favorites
 import dev.austin.gamemaps.nav.Places
 import dev.austin.gamemaps.nav.RouteClient
@@ -53,6 +57,8 @@ class SettingsActivity : ThemedScreen() {
             startActivity(Intent(this, DashboardActivity::class.java))
         }
 
+        commuteSection()
+
         header("Guidance")
         val g = card()
         toggle(g, "Voice guidance", Settings.voice, "Spoken turns and traffic warnings"); divider(g)
@@ -87,6 +93,103 @@ class SettingsActivity : ThemedScreen() {
         row(a, "Live traffic, routing & search",
             if (RouteClient.hasTraffic) "TomTom ✓  ·  map data © OpenStreetMap contributors"
             else "Free OpenStreetMap services  ·  add a TomTom key for traffic", icon = "ⓘ")
+    }
+
+    // --- Commute heads-up ---------------------------------------------------------------------
+
+    private val askNotify = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        banner(if (ok) "Notifications on — tap Preview again" else "Notifications are off for Game Maps")
+    }
+
+    private fun commuteSection() {
+        header("Commute heads-up")
+        val c = card()
+        if (Places.home.value == null || Places.work.value == null) {
+            row(c, "Set Home and Work first", "The heads-up times the drive between them", icon = "⌂") {
+                startActivity(Intent(this, PlacesActivity::class.java))
+            }
+            divider(c)
+        }
+        toggle(c, "Morning: when to leave for Work", Settings.commuteMorning,
+            "Around ${Commute.formatTime(Commute.morningCheckAt())}: drive time, traffic and when to leave. Again when it's time to go.")
+        divider(c)
+        row(c, "Be at work by", "Tap to change", trailing = timeChip(Commute.arriveBy), icon = "⏰") {
+            pickTime(Commute.arriveBy) { Commute.arriveBy = it }
+        }
+        divider(c)
+        dayRow(c)
+        divider(c)
+        toggle(c, "Evening: the drive home", Settings.commuteEvening, "Drive time and traffic when you leave work")
+        divider(c)
+        row(c, "I leave work around", "Tap to change", trailing = timeChip(Commute.leaveAt), icon = "🏠") {
+            pickTime(Commute.leaveAt) { Commute.leaveAt = it }
+        }
+        pills(c,
+            pill("Preview morning") { preview(Commute.ACTION_MORNING) },
+            pill("Preview evening") { preview(Commute.ACTION_EVENING) },
+        )
+    }
+
+    private fun timeChip(minOfDay: Int) = TextView(this).apply {
+        text = Commute.formatTime(minOfDay); textSize = 17f; typeface = bold; setTextColor(accent)
+        setPadding(px(12f), px(6f), px(12f), px(6f))
+        background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(withAlpha(accent, 0x1A)); cornerRadius = 18 * dp
+        }
+    }
+
+    private fun pickTime(current: Int, save: (Int) -> Unit) {
+        android.app.TimePickerDialog(this, { _, h, m ->
+            save(h * 60 + m)
+            Commute.schedule(this)
+            render(animate = false)
+        }, current / 60, current % 60, false).show()
+    }
+
+    /** Work days: seven round switches, Monday first. */
+    private fun dayRow(into: LinearLayout) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(px(12f), px(10f), px(12f), px(12f))
+        }
+        box.addView(TextView(this).apply {
+            text = "WORK DAYS"; textSize = 11f; letterSpacing = 0.16f; typeface = bold; setTextColor(muted)
+            setPadding(px(2f), 0, 0, px(8f))
+        })
+        val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        // Calendar.DAY_OF_WEEK: Sunday = 1 ... Saturday = 7.
+        listOf("M" to 2, "T" to 3, "W" to 4, "T" to 5, "F" to 6, "S" to 7, "S" to 1).forEach { (label, day) ->
+            val chip = TextView(this).apply { text = label; textSize = 15f; typeface = bold; gravity = android.view.Gravity.CENTER }
+            fun paint() {
+                val on = day in Commute.days
+                chip.setTextColor(if (on) (if (android.graphics.Color.luminance(accent) > 0.5f) android.graphics.Color.BLACK else android.graphics.Color.WHITE) else muted)
+                chip.background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(if (on) accent else 0); setStroke(px(1.5f), withAlpha(accent, if (on) 0xFF else 0x55))
+                }
+            }
+            paint()
+            chip.setOnClickListener {
+                Commute.days = Commute.days.let { d -> if (day in d) d - day else d + day }
+                Commute.schedule(this)
+                paint()
+                chip.scaleX = 0.8f; chip.scaleY = 0.8f
+                chip.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(OvershootInterpolator(3f)).start()
+            }
+            line.addView(chip, LinearLayout.LayoutParams(px(38f), px(38f)).apply { marginEnd = px(8f) })
+        }
+        box.addView(line)
+        into.addView(box)
+    }
+
+    /** Send the real notification right now, so you can see what you'll get. */
+    private fun preview(action: String) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        banner("Checking the drive…")
+        lifecycleScope.launch { banner(Commute.fire(applicationContext, action, force = true)) }
     }
 
     /** Swipeable row of painted previews; tapping one re-skins the whole screen. */

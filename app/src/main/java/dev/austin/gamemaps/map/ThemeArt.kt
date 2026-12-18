@@ -234,6 +234,30 @@ object ThemeArt {
         close()
     }
 
+    /** Where the car is parked: a "P" sign in the theme's card and accent colors, with a soft glow. */
+    fun parked(theme: MapTheme, density: Float): Bitmap {
+        val size = (46 * density).toInt()
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val pad = 6 * density
+        val box = android.graphics.RectF(pad, pad, size - pad, size - pad)
+        val r = (theme.hud.radiusDp.coerceIn(3f, 10f)) * density
+        // Glow, plate, border, letter.
+        p.color = (theme.accent and 0x00FFFFFF) or 0x44000000
+        c.drawRoundRect(android.graphics.RectF(pad / 3, pad / 3, size - pad / 3, size - pad / 3), r * 1.6f, r * 1.6f, p)
+        p.color = theme.hud.card or 0xFF000000.toInt()
+        c.drawRoundRect(box, r, r, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 2.5f * density; p.color = theme.accent
+        c.drawRoundRect(box, r, r, p)
+        p.style = Paint.Style.FILL
+        p.typeface = android.graphics.Typeface.create(
+            if (theme.hud.serif) android.graphics.Typeface.SERIF else android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD)
+        p.textAlign = Paint.Align.CENTER; p.textSize = 22 * density
+        c.drawText("P", size / 2f, size / 2f - (p.descent() + p.ascent()) / 2f, p)
+        return bmp
+    }
+
     /** Where you're going: purple waypoint blip / inked red X / gold quest marker. */
     fun destination(theme: MapTheme, density: Float): Bitmap {
         val size = (44 * density).toInt()

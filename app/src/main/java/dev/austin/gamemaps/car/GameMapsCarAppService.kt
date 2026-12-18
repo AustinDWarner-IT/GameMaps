@@ -24,8 +24,16 @@ class GameMapsCarAppService : CarAppService() {
 class GameMapsSession : Session() {
     override fun onCreateScreen(intent: Intent): Screen {
         LocationService.acquire(carContext)
+        // Back in the car: the saved parking spot is done with.
+        dev.austin.gamemaps.nav.Parking.clear()
         lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onDestroy(owner: LifecycleOwner) = LocationService.release(carContext)
+            override fun onDestroy(owner: LifecycleOwner) {
+                // Phone left Android Auto = the car is parked right here (if the GPS fix is fresh).
+                dev.austin.gamemaps.nav.NavState.location.value
+                    ?.takeIf { System.currentTimeMillis() - it.time < 3 * 60_000 }
+                    ?.let { dev.austin.gamemaps.nav.Parking.save(org.maplibre.geojson.Point.fromLngLat(it.longitude, it.latitude), auto = true) }
+                LocationService.release(carContext)
+            }
         })
         handle(intent)
         return NavScreen(carContext)

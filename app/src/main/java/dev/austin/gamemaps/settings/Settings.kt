@@ -79,6 +79,10 @@ object Settings {
     val carClearOfCard = toggle("car_clear_of_card", true)
     val carArrowLow = toggle("car_arrow_low", true)
 
+    // Commute heads-up notifications (times and days live in nav/Commute)
+    val commuteMorning = toggle("commute_morning", true)
+    val commuteEvening = toggle("commute_evening", true)
+
     // Phone
     val keepScreenOn = toggle("keep_screen_on", true)
 
