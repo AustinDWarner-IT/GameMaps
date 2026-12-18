@@ -251,7 +251,7 @@ class SettingsActivity : ThemedScreen() {
                 }
                 contentDescription = v.label
                 addView(android.widget.ImageView(this@SettingsActivity).apply {
-                    setImageBitmap(dev.austin.gamemaps.map.VehicleArt.bitmap(v, theme, dp))
+                    setImageBitmap(dev.austin.gamemaps.map.VehicleArt.bitmap(this@SettingsActivity, v, theme, dp))
                     scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                 }, LinearLayout.LayoutParams(px(56f), px(56f)))
                 addView(TextView(this@SettingsActivity).apply {

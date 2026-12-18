@@ -46,7 +46,7 @@ class VehicleMarkerView(ctx: Context) : View(ctx) {
     init { isClickable = false; isFocusable = false }
 
     fun setLook(theme: MapTheme, vehicle: Vehicle) {
-        bmp = VehicleArt.bitmap(vehicle, theme, resources.displayMetrics.density)
+        bmp = VehicleArt.bitmap(context, vehicle, theme, resources.displayMetrics.density)
         invalidate()
     }
 

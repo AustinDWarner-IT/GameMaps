@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Blacked-out full-size crew-cab pickup, top-down, nose up. Generic design (no badges or logos). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="22dp" android:height="52.8dp"
+    android:viewportWidth="100" android:viewportHeight="240">
+
+    <!-- Tires -->
+    <path android:fillColor="#020202"
+        android:pathData="M6,30h4a3,3 0,0 1,3 3v30a3,3 0,0 1,-3 3h-4a3,3 0,0 1,-3 -3v-30a3,3 0,0 1,3 -3z
+                          M90,30h4a3,3 0,0 1,3 3v30a3,3 0,0 1,-3 3h-4a3,3 0,0 1,-3 -3v-30a3,3 0,0 1,3 -3z
+                          M6,168h4a3,3 0,0 1,3 3v30a3,3 0,0 1,-3 3h-4a3,3 0,0 1,-3 -3v-30a3,3 0,0 1,3 -3z
+                          M90,168h4a3,3 0,0 1,3 3v30a3,3 0,0 1,-3 3h-4a3,3 0,0 1,-3 -3v-30a3,3 0,0 1,3 -3z" />
+
+    <!-- Mirrors -->
+    <path android:fillColor="#0b0c0e" android:strokeColor="#3a3e45" android:strokeWidth="0.8"
+        android:pathData="M9,98 L1,94 Q0,100 2,104 L9,104 Z M91,98 L99,94 Q100,100 98,104 L91,104 Z" />
+
+    <!-- Body: gloss black, lighter along the crown -->
+    <path android:strokeColor="#454951" android:strokeWidth="1"
+        android:pathData="M20,3 L80,3 Q92,4 92,16 L92,228 Q92,237 82,237 L18,237 Q8,237 8,228 L8,16 Q8,4 20,3 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="100" android:endY="0">
+                <item android:offset="0" android:color="#FF040405" />
+                <item android:offset="0.2" android:color="#FF1B1D21" />
+                <item android:offset="0.5" android:color="#FF30333A" />
+                <item android:offset="0.8" android:color="#FF1B1D21" />
+                <item android:offset="1" android:color="#FF040405" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Big blacked-out grille band and bumper edge -->
+    <path android:fillColor="#070708"
+        android:pathData="M16,4 L84,4 Q87,4 87,7 L87,10 L13,10 L13,7 Q13,4 16,4 Z" />
+    <path android:strokeColor="#4a4f57" android:strokeWidth="0.6" android:pathData="M18,10.5 L82,10.5" />
+
+    <!-- Hood shine and power-dome creases -->
+    <path android:pathData="M50,18 a20,34 0 1,0 0.1,0 z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="50" android:centerY="52" android:gradientRadius="30">
+                <item android:offset="0" android:color="#16FFFFFF" />
+                <item android:offset="1" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:strokeColor="#454951" android:strokeWidth="0.9" android:pathData="M35,16 L33,92 M65,16 L67,92" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.2" android:pathData="M12,96 L88,96" />
+
+    <!-- C-shaped LED headlights: glow, then the bright strip -->
+    <path android:strokeColor="#599FD2FF" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M30,6 L17,6 Q11,6 10.5,12 L10.5,22 M70,6 L83,6 Q89,6 89.5,12 L89.5,22" />
+    <path android:strokeColor="#F4FBFF" android:strokeWidth="1.6" android:strokeLineCap="round"
+        android:pathData="M30,6 L17,6 Q11,6 10.5,12 L10.5,22 M70,6 L83,6 Q89,6 89.5,12 L89.5,22" />
+
+    <!-- Tinted windshield with a reflection -->
+    <path android:strokeColor="#000000" android:strokeWidth="0.8" android:pathData="M14,98 L86,98 L81,125 L19,125 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="98" android:endX="0" android:endY="124">
+                <item android:offset="0" android:color="#FF050608" />
+                <item android:offset="1" android:color="#FF1D2430" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#17FFFFFF" android:pathData="M58,99 L66,99 L54,124 L46,124 Z" />
+
+    <!-- Side glass and B-pillars (crew cab) -->
+    <path android:fillColor="#0a0d12"
+        android:pathData="M10,104 L14,100 L18,126 L18,170 L10,176 Z M90,104 L86,100 L82,126 L82,170 L90,176 Z" />
+    <path android:strokeColor="#2c3038" android:strokeWidth="1.2" android:pathData="M10.5,140 L17.5,139 M89.5,140 L82.5,139" />
+
+    <!-- Roof -->
+    <path android:strokeColor="#000000" android:strokeWidth="0.8"
+        android:pathData="M23,125 L77,125 Q82,125 82,130 L82,166 Q82,171 77,171 L23,171 Q18,171 18,166 L18,130 Q18,125 23,125 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="100" android:endY="0">
+                <item android:offset="0" android:color="#FF0C0D10" />
+                <item android:offset="0.5" android:color="#FF2A2D33" />
+                <item android:offset="1" android:color="#FF0C0D10" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:strokeColor="#14FFFFFF" android:strokeWidth="1.4" android:strokeLineCap="round" android:pathData="M30,129 L70,129" />
+
+    <!-- Rear window -->
+    <path android:fillColor="#06080b" android:strokeColor="#000000" android:strokeWidth="0.8"
+        android:pathData="M19,171 L81,171 L84,181 L16,181 Z" />
+
+    <!-- Bed with ribbed liner, tailgate seam -->
+    <path android:fillColor="#0a0b0d" android:strokeColor="#000000" android:strokeWidth="1"
+        android:pathData="M17,188 L83,188 Q85,188 85,190 L85,224 Q85,226 83,226 L17,226 Q15,226 15,224 L15,190 Q15,188 17,188 Z" />
+    <path android:strokeColor="#191b1f" android:strokeWidth="1.6"
+        android:pathData="M24,190 L24,224 M33,190 L33,224 M42,190 L42,224 M50,190 L50,224 M58,190 L58,224 M67,190 L67,224 M76,190 L76,224" />
+    <path android:strokeColor="#000000" android:strokeWidth="1" android:pathData="M12,229 L88,229" />
+
+    <!-- Wraparound LED taillights -->
+    <path android:strokeColor="#59FF2A2A" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M9.5,212 L9.5,229 Q10,235 17,235.5 M90.5,212 L90.5,229 Q90,235 83,235.5" />
+    <path android:strokeColor="#FF4545" android:strokeWidth="1.8" android:strokeLineCap="round"
+        android:pathData="M9.5,212 L9.5,229 Q10,235 17,235.5 M90.5,212 L90.5,229 Q90,235 83,235.5" />
+</vector>
