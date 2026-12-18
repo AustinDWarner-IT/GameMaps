@@ -15,8 +15,15 @@ import androidx.lifecycle.LifecycleOwner
 import dev.austin.gamemaps.nav.LocationService
 
 class GameMapsCarAppService : CarAppService() {
-    // Allow-all is fine for a personal sideloaded build. Tighten if you ever publish.
-    override fun createHostValidator(): HostValidator = HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
+    /**
+     * Debug builds accept any host (the Desktop Head Unit, emulators). Release builds only talk
+     * to the Android Auto / Automotive hosts Google signs (the library's published allowlist).
+     */
+    override fun createHostValidator(): HostValidator =
+        if (dev.austin.gamemaps.BuildConfig.DEBUG) HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
+        else HostValidator.Builder(applicationContext)
+            .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
+            .build()
 
     override fun onCreateSession(): Session = GameMapsSession()
 }
@@ -24,6 +31,7 @@ class GameMapsCarAppService : CarAppService() {
 class GameMapsSession : Session() {
     override fun onCreateScreen(intent: Intent): Screen {
         LocationService.acquire(carContext)
+        dev.austin.gamemaps.nav.CarLink.sessionStarted()
         // Back in the car: the saved parking spot is done with.
         dev.austin.gamemaps.nav.Parking.clear()
         lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -33,6 +41,7 @@ class GameMapsSession : Session() {
                     ?.takeIf { System.currentTimeMillis() - it.time < 3 * 60_000 }
                     ?.let { dev.austin.gamemaps.nav.Parking.save(org.maplibre.geojson.Point.fromLngLat(it.longitude, it.latitude), auto = true) }
                 LocationService.release(carContext)
+                dev.austin.gamemaps.nav.CarLink.sessionEnded()
             }
         })
         handle(intent)

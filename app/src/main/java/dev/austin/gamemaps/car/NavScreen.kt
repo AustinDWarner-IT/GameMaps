@@ -34,8 +34,17 @@ class NavScreen(carContext: CarContext) : Screen(carContext) {
     private var dist: String? = null
 
     init {
+        // Zoom <-> Re-center swap on the map strip.
+        renderer.onViewChanged = { invalidate() }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // Mute button icon follows the voice setting (phone or car can change it).
+                launch { Settings.voice.flow.collect { invalidate() } }
+                launch {
+                    NavState.rerouting.collect { on ->
+                        if (on) CarToast.makeText(carContext, "Rerouting…", CarToast.LENGTH_SHORT).show()
+                    }
+                }
                 launch {
                     NavState.alerts.collect {
                         CarToast.makeText(carContext, it, CarToast.LENGTH_LONG).show()
@@ -114,13 +123,42 @@ class NavScreen(carContext: CarContext) : Screen(carContext) {
                     .build()
             )
 
-        // Zoom lives on the map's own button strip (icon only) so the top strip has room for stops.
-        val mapStrip = ActionStrip.Builder().addAction(
-            Action.Builder()
-                .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_zoom)).build())
-                .setOnClickListener { renderer.toggleZoom() }
-                .build()
-        ).build()
+        // Map buttons (Android Auto can't tap icons on the map itself): at most 4.
+        //  Zoom (or Re-center once you've panned / zoomed out), Nearby places, Mute, Vehicle.
+        fun icon(res: Int) = CarIcon.Builder(IconCompat.createWithResource(carContext, res)).build()
+        val mapStrip = ActionStrip.Builder()
+            .addAction(
+                if (renderer.isDefaultView) Action.Builder()
+                    .setIcon(icon(R.drawable.ic_zoom))
+                    .setOnClickListener { renderer.toggleZoom() }
+                    .build()
+                else Action.Builder()
+                    .setIcon(icon(R.drawable.ic_recenter))
+                    .setOnClickListener { renderer.recenter() }
+                    .build()
+            )
+            .addAction(
+                Action.Builder()
+                    .setIcon(icon(R.drawable.ic_search))
+                    .setOnClickListener { screenManager.push(NearbyScreen(carContext)) }
+                    .build()
+            )
+            .addAction(
+                Action.Builder()
+                    .setIcon(icon(if (Settings.voice.value) R.drawable.ic_volume_on else R.drawable.ic_volume_off))
+                    .setOnClickListener {
+                        Settings.voice.set(!Settings.voice.value)
+                        CarToast.makeText(carContext, if (Settings.voice.value) "Voice on" else "Muted", CarToast.LENGTH_SHORT).show()
+                    }
+                    .build()
+            )
+            .addAction(
+                Action.Builder()
+                    .setIcon(icon(R.drawable.ic_vehicle))
+                    .setOnClickListener { screenManager.push(VehicleScreen(carContext)) }
+                    .build()
+            )
+            .build()
         val builder = NavigationTemplate.Builder().setActionStrip(strip.build()).setMapActionStrip(mapStrip)
 
         text?.let { t ->

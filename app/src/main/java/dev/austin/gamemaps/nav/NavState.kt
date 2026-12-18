@@ -95,10 +95,43 @@ object NavState {
     var heading = 0f
         private set
 
+    /** Shown as a "Rerouting…" banner while a new route from where you are is fetched. */
+    private val _rerouting = MutableStateFlow(false)
+    val rerouting: StateFlow<Boolean> = _rerouting
+
+    /** True while the vehicle is moving (gates parked-only screens on the car). */
+    private val _moving = MutableStateFlow(false)
+    val moving: StateFlow<Boolean> = _moving
+    private var stillSinceMs = 0L
+
+    /** Latest snap-to-road result (marker position, road, carriageway). */
+    var snap: Snap? = null
+        private set
+
+    // GPS quality: under stacked interchanges the fix drops out or jumps; hold decisions until clear.
+    private var lastFixMs = 0L
+    private var degradedUntilMs = 0L
+    private var goodFixes = 0
+
+    // Off-route evidence, counted at most once a second (fixes can come 10x a second).
+    private var lastOffCheckMs = 0L
+    private var wrongWayCount = 0
+    private var parallelSinceMs = 0L
+    private var lastRerouteMs = 0L
+    private const val REROUTE_COOLDOWN_MS = 10_000L
+    private const val OFF_ROUTE_M = 40.0
+
+    // Arrival: closest you got to the destination, and the pending auto-clear.
+    private var minDestM = Double.MAX_VALUE
+    private var arrivalJob: Job? = null
+    /** True from arriving until the route is cleared a few seconds later. */
+    var justArrived = false
+        private set
+
     private var destination: Point? = null
     private var stepIndex = 0
     private var offRouteCount = 0
-    private var rerouting = false
+    private var reroutingBusy = false
 
     private var lastMoved: Location? = null
 
@@ -119,6 +152,27 @@ object NavState {
             }
         }
         if (lastMoved == null || lastMoved!!.distanceTo(loc) >= 5f) lastMoved = loc
+
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        // Moving / parked, with a little hysteresis so a red light doesn't count as parked.
+        val sp = if (loc.hasSpeed()) loc.speed else 0f
+        if (sp > 2.5f) { _moving.value = true; stillSinceMs = 0L }
+        else if (sp < 1f) {
+            if (stillSinceMs == 0L) stillSinceMs = nowMs
+            if (nowMs - stillSinceMs > 3_000) _moving.value = false
+        }
+
+        // Snap to the road, then let the 60 fps motion engine glide to it.
+        val r0 = _route.value
+        val sn = RoadSnap.snap(loc, if (sp > 1.5f || heading != 0f) heading.toDouble() else null, r0, routeIndex)
+        snap = sn
+        val gap = lastFixMs != 0L && nowMs - lastFixMs > 2_500
+        lastFixMs = nowMs
+        val bad = loc.accuracy > 30f || gap || sn.stacked
+        if (bad) { degradedUntilMs = nowMs + 5_000; goodFixes = 0 } else goodFixes++
+        // A wild fix under a deck: keep coasting on the last good motion instead of jumping.
+        val wild = loc.accuracy > 60f && Motion.pose != null
+        if (!wild) Motion.onFix(loc, sn, sn.roadBearing ?: heading.toDouble(), r0, holdLonger = sn.stacked || bad)
         _location.value = loc
         if (_route.value != null) {
             tripLast?.let { prev ->
@@ -216,7 +270,8 @@ object NavState {
 
     /** Car route, or the walking one while on foot (stops don't apply to walks). */
     private suspend fun routeFrom(here: Point, dest: Point, via: List<Point> = emptyList()): Route =
-        if (walking) RouteClient.walkRoute(here, dest) else RouteClient.route(here, dest, via)
+        if (walking) RouteClient.walkRoute(here, dest)
+        else RouteClient.route(here, dest, via, heading.toDouble().takeIf { (_location.value?.speed ?: 0f) > 2f })
 
     private fun begin(dest: Point, r: Route, onFoot: Boolean = false) {
         _preview.value = null
@@ -232,6 +287,7 @@ object NavState {
         _stops.value = emptyList()
         tripStartMs = System.currentTimeMillis(); tripMeters = 0.0; tripTop = 0.0
         tripLast = _location.value; arrivedFired = false
+        arrivalJob?.cancel(); arrivalJob = null; justArrived = false
         announcedTraffic.clear()
         setRoute(r)
     }
@@ -292,7 +348,7 @@ object NavState {
     /** Re-route to the current destination now (e.g. after route options changed). */
     fun recalculate() {
         val here = _location.value?.toPoint() ?: return
-        if (destination != null && !rerouting) reroute(here)
+        if (destination != null && !reroutingBusy) reroute(here)
     }
 
     /** End the route. It can be brought back with [undoEnd] for a few seconds. */
@@ -304,6 +360,9 @@ object NavState {
         ) else null
         walking = false
         refreshJob?.cancel(); refreshJob = null
+        arrivalJob?.cancel(); arrivalJob = null
+        justArrived = false
+        _rerouting.value = false
         destination = null
         destinationName = null
         tripLast = null
@@ -333,7 +392,8 @@ object NavState {
 
     private fun setRoute(r: Route) {
         stepIndex = if (r.steps.size > 1) 1 else 0 // skip "depart"
-        offRouteCount = 0
+        offRouteCount = 0; wrongWayCount = 0; parallelSinceMs = 0L
+        minDestM = Double.MAX_VALUE
         routeIndex = _location.value?.let { nearestIndex(r.points, it.toPoint(), 0, r.points.size) } ?: 0
         arrivalEpochMs = System.currentTimeMillis() + (r.durationS * 1000).toLong()
         _route.value = r
@@ -352,7 +412,7 @@ object NavState {
                 delay(REFRESH_MS)
                 val dest = destination ?: break
                 val here = _location.value?.toPoint() ?: continue
-                if (rerouting) continue
+                if (reroutingBusy) continue
                 try {
                     val oldArrival = arrivalEpochMs
                     val fresh = routeFrom(here, dest, stopPoints())
@@ -379,8 +439,13 @@ object NavState {
         ).joinToString(" · ")
     }
 
+    /** GPS is unreliable right now (stacked interchange, tunnel, dropout): don't reroute or arrive on it. */
+    private fun gpsUnsettled(): Boolean =
+        android.os.SystemClock.elapsedRealtime() < degradedUntilMs || goodFixes < 3
+
     private fun track(loc: Location, r: Route) {
-        val here = loc.toPoint()
+        val raw = loc.toPoint()
+        val here = snap?.let { Point.fromLngLat(it.lon, it.lat) } ?: raw
         trackProgress(here, r)
         // Reached the next stop: tick it off and keep going.
         _stops.value.firstOrNull()?.let { stop ->
@@ -397,8 +462,16 @@ object NavState {
             stepIndex++
             d = distanceM(here, r.steps[stepIndex].location)
         }
-        val arrived = stepIndex == r.steps.lastIndex && d < 30
-        _instruction.value = if (arrived) "You have arrived" else r.steps[stepIndex].text
+        // Arrived: within ~30 m of the destination, or went past it and are slowing / stopped.
+        val dest = destination ?: r.points.last()
+        val toDest = distanceM(here, dest)
+        if (toDest < minDestM) minDestM = toDest
+        val cum = r.cumulativeM
+        val leftM = if (cum.isNotEmpty()) cum.last() - cum[routeIndex.coerceIn(0, cum.lastIndex)] else toDest
+        val passed = minDestM < 150 && toDest > minDestM + 10 && leftM < 80
+        val arrived = arrivedFired || toDest < 30 ||
+            (passed && loc.speed < 5f) || (stepIndex == r.steps.lastIndex && d < 30)
+        _instruction.value = if (arrived) "Arrived" else r.steps[stepIndex].text
         if (arrived && !arrivedFired) {
             arrivedFired = true
             if (walking) {
@@ -412,12 +485,65 @@ object NavState {
             Stats.record(trip)
             Parking.save(here, auto = true)
             _arrived.tryEmit(trip)
+            // Show "Arrived" briefly, then drop the route, trail and guidance: back to free drive.
+            justArrived = true
+            arrivalJob?.cancel()
+            arrivalJob = scope.launch {
+                delay(ARRIVED_SHOW_MS)
+                if (_route.value === r) finishArrival()
+            }
         }
         _distanceToNext.value = if (arrived) null else d
+        if (arrived) return
 
-        // Off-route: >80 m from the line for 4 consecutive fixes -> reroute.
-        if (!arrived && distanceToLineM(here, r.points) > 80) offRouteCount++ else offRouteCount = 0
-        if (offRouteCount >= 4 && !rerouting) reroute(here)
+        checkOffRoute(loc, raw, r)
+    }
+
+    private const val ARRIVED_SHOW_MS = 4_000L
+
+    /** Clear the finished route for good (no undo). */
+    fun finishArrival() {
+        arrivalJob?.cancel(); arrivalJob = null
+        if (_route.value == null && !justArrived) return
+        clear(); ended = null
+        justArrived = false
+    }
+
+    /**
+     * Off route = more than ~40 m from the line for 3 checks in a row (one per second), driving
+     * against the route's direction, or settled on a parallel carriageway the route doesn't use
+     * (frontage road / TEXpress vs main lanes) for 6+ s. Decisions wait while GPS is unsettled
+     * (stacked interchanges), and reroutes are at least 10 s apart.
+     */
+    private fun checkOffRoute(loc: Location, raw: Point, r: Route) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastOffCheckMs < 900) return
+        lastOffCheckMs = now
+        if (gpsUnsettled()) { offRouteCount = 0; wrongWayCount = 0; parallelSinceMs = 0L; return }
+
+        val pr = Geo.project(raw.latitude(), raw.longitude(), r.points,
+            (routeIndex - 5).coerceAtLeast(0), (routeIndex + 80).coerceAtMost(r.points.size - 1))
+        val off = (pr?.distanceM ?: distanceToLineM(raw, r.points)) > OFF_ROUTE_M
+        offRouteCount = if (off) offRouteCount + 1 else 0
+
+        val wrongWay = pr != null && loc.speed > 4f && pr.distanceM < OFF_ROUTE_M &&
+            kotlin.math.abs(Geo.angleDiff(heading.toDouble(), pr.bearing)) > 120
+        wrongWayCount = if (wrongWay) wrongWayCount + 1 else 0
+
+        val sn = snap
+        val parallel = sn != null && !sn.onRoute && sn.facility != null && sn.offsetM < 30 &&
+            (pr?.distanceM ?: 0.0) > 10
+        parallelSinceMs = if (parallel) (if (parallelSinceMs == 0L) now else parallelSinceMs) else 0L
+
+        val why = when {
+            offRouteCount >= 3 -> "off"
+            wrongWayCount >= 3 -> "wrong-way"
+            parallelSinceMs != 0L && now - parallelSinceMs > 6_000 -> "parallel"
+            else -> null
+        } ?: return
+        if (reroutingBusy || now - lastRerouteMs < REROUTE_COOLDOWN_MS) return
+        if (why == "wrong-way") _alerts.tryEmit("Wrong direction")
+        reroute(raw)
     }
 
     /** Updates [routeIndex], the speed limit and upcoming lanes from where you are on the line. */
@@ -511,18 +637,41 @@ object NavState {
         return best
     }
 
+    /**
+     * New route from where you are, continuing the way you're driving on the road you're on
+     * (never back to the turn you missed). On a toll road with "Avoid tolls" on, the route
+     * leaves it at the next exit rather than turning around.
+     */
     private fun reroute(from: Point) {
         val dest = destination ?: return
-        rerouting = true
-        _instruction.value = "Recalculating…"
+        reroutingBusy = true
+        lastRerouteMs = android.os.SystemClock.elapsedRealtime()
+        _rerouting.value = true
+        _instruction.value = "Rerouting…"
+        val sn = snap
+        val start = sn?.let { Point.fromLngLat(it.lon, it.lat) } ?: from
+        val dir = (sn?.roadBearing ?: heading.toDouble()).takeIf { (_location.value?.speed ?: 0f) > 2f }
+        val onToll = sn?.toll == true || RoadSnap.facility == Facility.TOLL
+        if (onToll && dev.austin.gamemaps.settings.Settings.avoidTolls.value && !walking) {
+            _alerts.tryEmit("On a toll road: exiting at the next exit")
+        }
         scope.launch {
             try {
-                setRoute(routeFrom(from, dest, stopPoints()))
+                val fresh = if (walking) RouteClient.walkRoute(start, dest)
+                else try {
+                    RouteClient.route(start, dest, stopPoints(), dir)
+                } catch (e: Exception) {
+                    // Avoid-tolls from a toll road can come back empty: allow tolls rather than U-turn.
+                    if (onToll) RouteClient.route(start, dest, stopPoints(), dir, allowTolls = true) else throw e
+                }
+                setRoute(fresh)
             } catch (_: Exception) {
                 // keep old route; will retry on next off-route streak
+                _route.value?.let { r -> _instruction.value = r.steps.getOrNull(stepIndex)?.text }
             } finally {
-                offRouteCount = 0
-                rerouting = false
+                offRouteCount = 0; wrongWayCount = 0; parallelSinceMs = 0L
+                reroutingBusy = false
+                _rerouting.value = false
             }
         }
     }

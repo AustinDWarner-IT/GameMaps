@@ -57,6 +57,11 @@ import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.GeoJsonOptions
+import org.maplibre.android.style.expressions.Expression.lineProgress
+import org.maplibre.android.style.expressions.Expression.step
+import org.maplibre.android.style.layers.PropertyFactory.lineGradient
+import org.maplibre.android.style.layers.PropertyFactory.textOffset
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
@@ -65,9 +70,11 @@ import org.maplibre.geojson.Point
 /** Shared map setup for phone + car: game style, purple waypoint route, player arrow, follow camera. */
 object MapStyler {
     private const val ROUTE_SRC = "route-src"
-    private const val PLAYER_SRC = "player-src"
     private const val TRAFFIC_SRC = "traffic-src"
-    private const val TRAFFIC_LAYER = "traffic"
+    const val TRAFFIC_LAYER = "traffic"
+    /** Style layers holding drivable roads (queried for snap-to-road). */
+    val ROAD_LAYERS = arrayOf("road-minor", "road-major", "road-motorway")
+    private const val NEARBY_SRC = "nearby-src"
     private const val DEST_SRC = "dest-src"
     private const val PARK_SRC = "park-src"
     /** Layer with the parked-car marker (tap it for the card). */
@@ -91,7 +98,6 @@ object MapStyler {
         val density = context.resources.displayMetrics.density
         map.setStyle(Style.Builder().fromJson(json)) { style ->
             if (RouteClient.hasTraffic) addTraffic(style)
-            style.addImage("player", ThemeArt.playerArrow(theme, density))
             style.addImage("dest", ThemeArt.destination(theme, density))
             style.addImage("parked", ThemeArt.parked(theme, density))
             ThemeArt.poiIcons(theme, density).forEach { (name, bmp) -> style.addImage(name, bmp) }
@@ -110,19 +116,22 @@ object MapStyler {
                     lineCap(Property.LINE_CAP_ROUND), lineJoin(Property.LINE_JOIN_ROUND),
                 )
             )
-            style.addSource(GeoJsonSource(ROUTE_SRC))
+            // Line metrics let the route be "eaten" behind you with a gradient cut (no re-upload per frame).
+            style.addSource(GeoJsonSource(ROUTE_SRC, GeoJsonOptions().withLineMetrics(true)))
             style.addLayer(
-                LineLayer("route-casing", ROUTE_SRC).withProperties(
+                LineLayer(ROUTE_CASING_LAYER, ROUTE_SRC).withProperties(
                     lineColor(theme.routeCasing), lineWidth(11f),
                     lineCap(Property.LINE_CAP_ROUND), lineJoin(Property.LINE_JOIN_ROUND),
                 )
             )
             style.addLayer(
-                LineLayer("route", ROUTE_SRC).withProperties(
+                LineLayer(ROUTE_LAYER, ROUTE_SRC).withProperties(
                     lineColor(theme.routeColor), lineWidth(7f),
                     lineCap(Property.LINE_CAP_ROUND), lineJoin(Property.LINE_JOIN_ROUND),
                 )
             )
+            routeColors = theme.routeColor to theme.routeCasing
+            setRouteProgress(style, 0.0)
             style.addSource(GeoJsonSource(DEST_SRC))
             style.addLayer(
                 SymbolLayer("dest", DEST_SRC).withProperties(
@@ -145,16 +154,19 @@ object MapStyler {
                     textAllowOverlap(true), textIgnorePlacement(true),
                 )
             )
-            style.addSource(GeoJsonSource(PLAYER_SRC))
+            // Nearby places listed on the car screen (it can't tap map icons): the highlighted one is bigger.
+            style.addSource(GeoJsonSource(NEARBY_SRC))
             style.addLayer(
-                SymbolLayer("player", PLAYER_SRC).withProperties(
-                    iconImage("player"),
-                    iconRotate(Expression.get("bearing")),
-                    iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
-                    iconAllowOverlap(true),
-                    iconIgnorePlacement(true),
+                SymbolLayer("nearby", NEARBY_SRC).withProperties(
+                    iconImage("dest"),
+                    iconSize(switchCase(get("sel"), literal(1.15f), literal(0.6f))),
+                    iconAllowOverlap(true), iconIgnorePlacement(true),
+                    textField(get("n")), textFont(arrayOf("Noto Sans Bold")), textSize(13f),
+                    textColor(color(theme.hud.text)), textHaloColor(theme.hud.card or 0xFF000000.toInt()),
+                    textHaloWidth(2f), textOffset(arrayOf(0f, 1.6f)), textAllowOverlap(true),
                 )
             )
+            // The player marker is a view over the map (see MapDriver), not a style layer.
             applySettings(style)
             updateParked(style)
             onReady(style)
@@ -267,7 +279,6 @@ object MapStyler {
 
     /** Glide to a point, flat and north-up (e.g. "show my car"). */
     fun lookAt(map: MapLibreMap, p: Point, zoom: Double = 16.5) {
-        cams.remove(map)
         map.animateCamera(CameraUpdateFactory.newCameraPosition(
             CameraPosition.Builder().target(LatLng(p.latitude(), p.longitude())).zoom(zoom).bearing(0.0).tilt(0.0).build()
         ), 900)
@@ -297,7 +308,6 @@ object MapStyler {
     /** Frame every route choice, flat and north-up (route preview). [padding] = l, t, r, b px. */
     fun showOverview(map: MapLibreMap, points: List<Point>, padding: IntArray) {
         if (points.size < 2) return
-        cams.remove(map)
         val b = org.maplibre.android.geometry.LatLngBounds.Builder()
         points.forEach { b.include(LatLng(it.latitude(), it.longitude())) }
         val bounds = runCatching { b.build() }.getOrNull() ?: return
@@ -332,88 +342,67 @@ object MapStyler {
         style.addLayer(layer("poi-parking", 17f, classFilter { it == "parking" }))
     }
 
+    // --- route trail ---
+
+    private const val ROUTE_LAYER = "route"
+    private const val ROUTE_CASING_LAYER = "route-casing"
+    private var routeColors = "#ffffff" to "#000000"
+
     /**
-     * Follow cam: heading-up (or north-up), zooming out with speed like the GTA radar.
-     * [padding] = left, top, right, bottom in px; the player sits centered in what's left.
+     * Hide the first [fraction] (0..1, by line length as the map measures it) of the route line:
+     * the part you've already driven disappears under the vehicle.
      */
-    /** Last camera/arrow state per map (phone and car each have one), to skip jittery updates. */
-    private class CamState {
-        var level = 17
-        var bearing = Double.NaN
-        var zoom = Double.NaN
-        var tilt = 0.0
-        var nearTurn = false
-        var fresh = true
-        var lat = 0.0; var lon = 0.0
-        var padding: DoubleArray? = null
-        var arrowLat = 0.0; var arrowLon = 0.0; var arrowHeading = Float.NaN
-    }
-    private val cams = java.util.WeakHashMap<MapLibreMap, CamState>()
-
-    fun updatePlayer(
-        style: Style, map: MapLibreMap, loc: Location, heading: Float,
-        zoomBias: Double = 0.0, padding: DoubleArray? = null,
-        moveCamera: Boolean = true,
-    ) {
-        val c = cams.getOrPut(map) { CamState() }
-        // Arrow: only touch the source when it actually moved/turned (each update re-runs label placement).
-        if (metersBetween(c.arrowLat, c.arrowLon, loc.latitude, loc.longitude) > 0.3 ||
-            c.arrowHeading.isNaN() || abs(angleDiff(heading.toDouble(), c.arrowHeading.toDouble())) >= 1.0
-        ) {
-            val f = Feature.fromGeometry(Point.fromLngLat(loc.longitude, loc.latitude))
-            f.addNumberProperty("bearing", heading)
-            style.getSourceAs<GeoJsonSource>(PLAYER_SRC)?.setGeoJson(f)
-            c.arrowLat = loc.latitude; c.arrowLon = loc.longitude; c.arrowHeading = heading
-        }
-        if (!moveCamera) return  // user is looking around; just move the arrow
-
-        // Auto-zoom with hysteresis so speed hovering near a threshold doesn't bounce the zoom
-        // (every zoom change reshuffles which street names fit).
-        val sp = loc.speed
-        c.level = when (c.level) {
-            17 -> if (sp > 9f) 16 else 17
-            16 -> if (sp < 6f) 17 else if (sp > 22f) 15 else 16
-            else -> if (sp < 17f) 16 else 15
-        }
-        val baseZoom = when {
-            !Settings.autoZoom.value -> 16.0
-            c.level == 17 -> 17.0   // city speeds
-            c.level == 16 -> 16.0   // ~20-50 mph
-            else -> 15.4            // highway; kept off 15.0 where place icons switch on/off
-        }
-        // Driving view: closer and tilted to look down the road, and closer still coming up on a turn.
-        val driving = Settings.drivingView.value && dev.austin.gamemaps.nav.NavState.route.value != null
-        val toTurn = dev.austin.gamemaps.nav.NavState.distanceToNext.value
-        c.nearTurn = driving && toTurn != null && if (c.nearTurn) toTurn < 260.0 else toTurn < 160.0 && sp < 25f
-        val zoom = baseZoom + zoomBias + (if (driving) 0.6 else 0.0) + (if (c.nearTurn) 0.5 else 0.0)
-        val tilt = if (driving) 50.0 else 0.0
-
-        // Ignore tiny heading wobbles: rotating the map re-places every label.
-        var bearing = if (Settings.northUp.value) 0.0 else heading.toDouble()
-        if (!c.bearing.isNaN() && abs(angleDiff(bearing, c.bearing)) < (if (driving) 2.5 else 4.0)) bearing = c.bearing
-
-        // Parked or GPS jitter: nothing meaningful changed, leave the camera alone.
-        val moved = metersBetween(c.lat, c.lon, loc.latitude, loc.longitude)
-        if (moved < 1.5 && bearing == c.bearing && zoom == c.zoom && tilt == c.tilt &&
-            (padding?.contentEquals(c.padding) ?: (c.padding == null))
-        ) return
-        c.bearing = bearing; c.zoom = zoom; c.tilt = tilt; c.lat = loc.latitude; c.lon = loc.longitude; c.padding = padding?.copyOf()
-
-        val cam = CameraPosition.Builder()
-            .target(LatLng(loc.latitude, loc.longitude))
-            .bearing(bearing)
-            .zoom(zoom)
-            .tilt(tilt)
-        padding?.let { cam.padding(it) }
-        // Linear glide lasting about one GPS fix, so the map moves and turns continuously with you
-        // instead of easing in and out every second. Big jumps (re-center) get a softer ease.
-        val jump = moved > 120 || c.fresh
-        c.fresh = false
-        map.easeCamera(CameraUpdateFactory.newCameraPosition(cam.build()), if (jump) 900 else 1050, jump)
+    fun setRouteProgress(style: Style, fraction: Double) {
+        val (line, casing) = routeColors
+        val f = fraction.coerceIn(0.0, 1.0).toFloat()
+        fun cut(c: String): Expression =
+            if (f <= 0f) interpolate(linear(), lineProgress(), stop(0f, color(android.graphics.Color.parseColor(c))), stop(1f, color(android.graphics.Color.parseColor(c))))
+            else step(lineProgress(), color(0x00000000), stop(f, color(android.graphics.Color.parseColor(c))))
+        style.getLayer(ROUTE_LAYER)?.setProperties(lineGradient(cut(line)))
+        style.getLayer(ROUTE_CASING_LAYER)?.setProperties(lineGradient(cut(casing)))
     }
 
-    /** Forget the camera state so the next update always moves (e.g. Re-center). */
-    fun resetCamera(map: MapLibreMap) { cams.remove(map) }
+    /** Cumulative Web-Mercator length along a route (what the map's line-progress measures). */
+    private val mercCache = java.util.WeakHashMap<Route, DoubleArray>()
+    private fun mercCum(r: Route): DoubleArray = mercCache.getOrPut(r) {
+        val pts = r.points
+        val out = DoubleArray(pts.size)
+        fun my(lat: Double) = Math.log(Math.tan(Math.PI / 4 + Math.toRadians(lat) / 2))
+        for (i in 1 until pts.size) {
+            val dx = Math.toRadians(pts[i].longitude() - pts[i - 1].longitude())
+            val dy = my(pts[i].latitude()) - my(pts[i - 1].latitude())
+            out[i] = out[i - 1] + hypot(dx, dy)
+        }
+        out
+    }
+
+    /** How far along [r] (0..1, Mercator length) the vehicle pose is. */
+    fun routeFraction(r: Route, p: dev.austin.gamemaps.nav.Motion.Pose): Double {
+        val pts = r.points
+        if (pts.size < 2) return 0.0
+        val cum = mercCum(r)
+        val total = cum.last().takeIf { it > 0 } ?: return 0.0
+        val (i, t) = if (p.routeIndex in 0 until pts.size - 1) p.routeIndex to p.routeT else {
+            val pr = dev.austin.gamemaps.nav.Geo.project(p.lat, p.lon, pts) ?: return 0.0
+            if (pr.distanceM > 60) return 0.0 // off the route: show all of it
+            pr.index to pr.t
+        }
+        return (cum[i] + (cum[i + 1] - cum[i]) * t) / total
+    }
+
+    /** Places listed on the car's nearby screen; [selected] is drawn bigger. Empty list clears. */
+    fun updateNearby(style: Style, places: List<dev.austin.gamemaps.nav.Place>, selected: Int) {
+        val src = style.getSourceAs<GeoJsonSource>(NEARBY_SRC) ?: return
+        src.setGeoJson(FeatureCollection.fromFeatures(places.mapIndexed { i, p ->
+            Feature.fromGeometry(p.point).apply {
+                addBooleanProperty("sel", i == selected)
+                addStringProperty("n", "${i + 1}")
+            }
+        }))
+    }
+
+    /** Glide back onto the vehicle (the next frames follow again). */
+    fun resetCamera(map: MapLibreMap) { MapDriver.of(map)?.recenter() }
 
     private fun angleDiff(a: Double, b: Double): Double = ((a - b + 540.0) % 360.0) - 180.0
 

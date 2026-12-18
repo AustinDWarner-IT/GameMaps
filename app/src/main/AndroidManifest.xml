@@ -46,6 +46,37 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="google.navigation" />
             </intent-filter>
+            <!-- Google Maps web / short links (tapped in Messages, email, a browser).
+                 Not verifiable for these domains, so Android asks which app to use (or
+                 turn them on in App info > Open by default > Add links). -->
+            <intent-filter android:label="Navigate with Game Maps">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="maps.google.com" />
+                <data android:host="maps.app.goo.gl" />
+            </intent-filter>
+            <intent-filter android:label="Navigate with Game Maps">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="www.google.com" />
+                <data android:host="google.com" />
+                <data android:pathPrefix="/maps" />
+            </intent-filter>
+            <intent-filter android:label="Navigate with Game Maps">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="goo.gl" />
+                <data android:pathPrefix="/maps" />
+            </intent-filter>
             <!-- "Share" an address or a Google Maps place to Game Maps -->
             <intent-filter android:label="Navigate with Game Maps">
                 <action android:name="android.intent.action.SEND" />

@@ -52,8 +52,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     // Android Auto (Car App Library)
-    implementation("androidx.car.app:app:1.4.0")
+    implementation("androidx.car.app:app:1.8.0")
+    implementation("androidx.car.app:app-projected:1.8.0")
 
     // MapLibre (open-source map renderer, no API key)
     implementation("org.maplibre.gl:android-sdk:11.8.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

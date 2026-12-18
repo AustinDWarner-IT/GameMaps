@@ -38,11 +38,22 @@ Phone: **☰ Menu › Options**. Car: **Options** in the action strip (**More �
 - **Lane guidance:** before a junction where lane choice matters, arrows under the turn instruction show which lanes to use (TomTom routes). Also drawn on the car map.
 - **Traffic-ahead warnings:** with a TomTom key, slowdowns on your route are shown and spoken about a mile ahead (two on the highway): "Heavy traffic ahead in half a mile, adds 4 min", road work, closures.
 - **Voice search:** tap 🎤 and say a place ("take me to the nearest Costco"), "take me home", "go to work", "add a stop for gas", "faster route" or "end route".
-- **Open from other apps:** tap an address in Contacts, Calendar, Messages or a web page and pick Game Maps, or **Share** an address / Google Maps place to Game Maps. In the car, "Hey Google, navigate to …" works when Game Maps is your car's nav app.
+- **Open from other apps:** tap an address in Contacts, Calendar, Messages or a web page and pick Game Maps (`geo:` and `google.navigation:` links), tap a Google Maps link (`maps.google.com`, `google.com/maps/…`, `goo.gl/maps`, `maps.app.goo.gl`), or **Share** an address / Google Maps place to Game Maps. The address is looked up and the route starts right away. Google owns those web domains, so Android can't make Game Maps their default by itself: the first time, pick Game Maps in the "Open with" sheet, or turn it on under App info › **Open by default** › **Add links**. In the car, "Hey Google, navigate to …" works when Game Maps is your car's nav app.
 - **Motion:** tapping the search bar sweeps its underline out from your finger and lifts the bar; the places list bursts open from where you tapped, **+ Stop** results grow out of the button, and a tapped map icon's card grows out of the icon.
-- **Arrival:** a themed card with trip time, distance, top and average speed, plus all-time totals. Tap to dismiss (or it fades after 7 s) and the route ends.
+- **Arrival:** counts as arrived within ~30 m of the destination, or once you've driven past it and are slowing or stopped (a parking lot behind the pin). "Arrived" shows for 4 s, then the route, its line and guidance clear on their own and the camera goes back to free drive. The navigation hold on GPS is released, so the foreground service stops unless the phone app is open or Android Auto is connected. The themed card with trip time, distance, top and average speed and all-time totals still shows on the phone.
 - **Route choices:** pick a place and the map zooms out to show up to 3 ways there, with travel times on the lines. The panel lists each one (time, distance, main roads, "Fastest" / "+4 min" / traffic delay); tap a row or a faded line on the map to pick it, then **▶ START**. ✕ or Back cancels. Car: picking a place in **Places** opens the same choices in Android Auto's route-preview screen with **Go**. Turn off **Compare routes first** in Options to start straight away. (Voice and "open from other apps" always start straight away.)
-- **Driving view:** while navigating, the camera tilts to look down the road, zooms in closer on your arrow (closer still for the last ~150 m before a turn), sits the arrow low on screen, and glides continuously as you move and turn. Turn off **3D driving view** for the flat top-down radar.
+- **Driving view:** while navigating, or free-driving above ~10 mph, the camera goes heading-up and tilted (55°) to look down the road, with the vehicle low on screen. Zoom follows speed like Google Maps: close in town (zoom 18 when crawling, 17 at 30 mph), pulled back on the highway (16 at 60, 15.6 at 75+), a little closer again for the last ~150 m before a turn. Zoom, tilt and rotation ease toward their targets, so nothing snaps. Turn off **3D driving view** for the flat top-down radar.
+- **Smooth movement:** GPS is asked for a fix every 100 ms at high accuracy (most phones deliver 1-10 a second). Between fixes the vehicle is dead-reckoned every frame (60 fps) from its speed and heading, following the route line's curves while on the route. A new fix doesn't make the marker jump: the difference is eased out over ~300 ms. Heading is low-pass filtered and held while stopped, and GPS wander while parked is ignored. The camera follows the interpolated position every frame (`nav/Motion.kt`, `map/MapDriver.kt`).
+- **Your vehicle:** pick the marker you drive around as: the theme's arrow, pickup truck, sedan, SUV, sports car or motorcycle (**Options › Your vehicle**, or the car button on the car map while parked). Drawn in the current theme's colors and saved.
+- **The route gets eaten:** the line behind you disappears as you drive. Your position is projected onto the route every frame and only the part still ahead is drawn.
+- **Snap to road:** the marker always sits on a road: the nearest one whose direction matches yours within ~30°. Candidates come from the route itself (already matched by the router), the road shapes in the map tiles on screen (free, no network), or OSRM's map-matching service when no map is drawing.
+- **Off route and rerouting:** you're off route after 3 checks in a row (about a second apart) more than ~40 m from the line, when driving against the route's direction, or after settling on a parallel road the route doesn't use. A **Rerouting…** banner shows and the new route starts from the road you're on in the direction you're going (TomTom `vehicleHeading` / OSRM `bearings`), so it never sends you back to the turn you missed. Reroutes are at least 10 s apart.
+- **Dallas freeways:**
+  - *TEXpress / toll lanes vs general lanes* (LBJ/635, 35E, the Tollway, Bush): the map tiles mark toll lanes. When the general lanes are jammed (live traffic) and you're doing 45+ you're placed in the express lanes, and in the general lanes when you're crawling with traffic. Switching between them only counts after passing a ramp, or after 8 s of consistent evidence.
+  - *Frontage roads vs main lanes:* 65+ mph is never the frontage road. Stopped with the freeway flowing freely leans toward the frontage road. Changing between them also needs a ramp.
+  - *Stacked interchanges* (High Five, Mixmaster, 35E/30): when the GPS drops out, gets inaccurate or you're among multi-level bridges, the vehicle coasts on its last speed and heading (up to 45 s), wild fixes are ignored, and off-route / arrival decisions wait until GPS is good again for a few seconds.
+  - *Avoid tolls:* if you end up on a toll road anyway, the reroute keeps going forward and takes the next exit ("On a toll road: exiting at the next exit") instead of turning around. Avoiding tolls needs a TomTom key.
+- **Phone while on Android Auto:** the car screen has the map, so the phone shows a big guidance card instead of a second map: next turn, distance to it, lane arrows, arrival time, time and distance left (with traffic delay), speed and limit, and **✕ End route**. **Show map** switches the phone back to the map until the next route or the next time you connect.
 - **Look around:** pan or pinch the map and it stops following you; **Re-center** brings it back. During a route it snaps back on its own 12 s after you stop touching the map (starting a new route also re-centers).
 - **Ending a route:** one tap on the red **✕ End** pill (bottom row), the red **✕** on the turn card, **Menu › End route**, or **End route** on the navigation notification (works from the lock screen). The banner then offers **↩ UNDO** for a few seconds, which brings the route and its trip numbers straight back. Pressing Back while navigating asks once, then ends on the second press. Voice: "end route". Car: **End**.
 - **Parked car:** your spot is saved by itself when you arrive, or when the phone leaves Android Auto (more exact). A **P** marker shows it on the map. Tap the marker, **Menu › Find my car**, or the **🅿 Car** chip under the search bar for how long ago and how far, then **🚶 WALK TO MY CAR** for walking directions back (TomTom's pedestrian routing with a key, the OpenStreetMap foot router without). **Menu › Save parking spot** saves it by hand. The spot clears when you get back to the car, reconnect to Android Auto, or drive off from it.
@@ -57,6 +68,14 @@ Phone: **☰ Menu › Options**. Car: **Options** in the action strip (**More �
 Voice: each turn is called out when it appears, ~20 s before ("In a quarter mile, turn left onto…"), and ~5 s before. Music ducks under it.
 
 ## Android Auto (sideload)
+**Car screen controls.** Android Auto doesn't let you tap icons on the map, so the map has four buttons instead:
+- **Zoom / Re-center:** zooms out for an overview. Re-center (shown when zoomed out or a place is highlighted) goes back to following you.
+- **Search:** a list of nearby places (gas first; the top button cycles Food, Coffee, Parking, EV charging, Groceries). Each one is a numbered marker on the map. Tap a row to highlight it on the map, tap it again for the route choices, then **Go**. **Search** with the keyboard works while parked.
+- **Mute / unmute** voice guidance.
+- **Vehicle:** pick your marker.
+
+While moving, Options, the vehicle picker and keyboard search show "Available when parked", and Android Auto shortens lists on its own. The car app is a NAVIGATION category Car App Library app (`androidx.car.app` 1.8.0 + `app-projected`). It draws the map on the car's surface (`SurfaceCallback`) under a `NavigationTemplate`, and the Nearby list is a `PlaceListNavigationTemplate`. Debug builds accept any Android Auto host (`ALLOW_ALL_HOSTS_VALIDATOR`). Release builds only accept the hosts Google signs.
+
 The car screen adapts to the head unit: the map and HUD rebuild for whatever size and density the truck reports (800x480 up to wide 1920x720 panels), the speedometer and lane arrows scale to the screen, and they stay inside the part the turn card doesn't cover.
 
 Android Auto only lists a Car App Library app that Android records as installed by Google Play. Its **Unknown sources** developer setting does not cover these apps, and an install from Android Studio or `adb install` (even with `-i com.android.vending`) is recorded as requested by the shell, which Android Auto refuses. [UnknownAuto](https://github.com/GitMag/UnknownAuto) (open source, free) installs the APK through the phone's own installer with Google Play as the installer, which Android Auto accepts.
@@ -74,7 +93,24 @@ Every time you install a new build:
    `adb shell dumpsys package dev.austin.gamemaps | grep -E 'installerPackageName|initiatingPackageName'`
    should show `installerPackageName=com.android.vending` and `initiatingPackageName=com.google.android.packageinstaller`.
 4. Plug into the truck. "Game Maps" shows in the launcher (also listed in Android Auto settings → **Customize launcher**).
-5. Set the destination on the phone; the car screen follows.
+5. Set the destination on the phone, or use **Search** / **Places** on the car screen.
+
+### 2026 GMC Sierra, step by step
+The gas and diesel 2026 Sierra 1500 / HD with the 13.4" screen supports Android Auto wired and wireless. The **Sierra EV does not**: GM removed Android Auto from its EVs, so Game Maps can't show on that truck's screen.
+
+On the phone (Samsung, Android 17), once:
+1. **Android Auto developer mode:** Settings → Connected devices → **Android Auto** → scroll to **Version** at the bottom and tap it about 10 times → OK. Then ⋮ (top right) → **Developer settings**.
+2. In Developer settings, turn on **Unknown sources**. This only covers older apps; Game Maps still needs the UnknownAuto install above. Leave **Application mode** on Release.
+3. Install the build through UnknownAuto (above) and check the two installer lines.
+4. Battery: Settings → Apps → Game Maps → Battery → **Unrestricted**, so Samsung doesn't stop navigation in the background.
+
+In the truck, once:
+5. Truck screen: **Settings → Apps → Phone projection** (some builds: Settings → **Android Auto**) and make sure Android Auto is on.
+6. Wired: use a data USB-C cable in the **front** USB-C port by the dash (the console's rear ports are charge-only on many trims). Wireless: on the truck, **Phone → Add phone**, pair over Bluetooth, and accept "Use Android Auto wirelessly" on the phone.
+7. On the phone: Android Auto settings → **Customize launcher** → check **Game Maps** and drag it near the top. If it isn't listed, Android Auto refused the install: reinstall through UnknownAuto.
+8. On the truck: Android Auto → launcher (grid icon) → **Game Maps**. If the truck asks, set it as the navigation app.
+
+After every new build, repeat step 3 only (unplug first, then reconnect).
 
 A plain Android Studio / `adb install -r` update drops the label again, and Android Auto hides the app until you reinstall through UnknownAuto. Keep the same signing key and don't lower `versionCode`, or the install fails.
 
@@ -86,12 +122,15 @@ Test without the truck: install the **Desktop Head Unit** (SDK Manager → SDK T
 
 ## Layout
 - `assets/styles/gta.json` — the look. Copy it to make RDR/Cyberpunk/etc., pass the filename to `MapStyler.load`.
-- `nav/NavState.kt` — step tracking, off-route detection, reroute.
+- `nav/NavState.kt` — step tracking, off-route detection, reroute, arrival.
+- `nav/Motion.kt` — 60 fps dead reckoning between fixes; `nav/RoadSnap.kt` — snap-to-road and parallel-road (express / frontage) logic; `nav/Geo.kt` — geometry.
+- `map/MapDriver.kt` — per-frame follow camera, vehicle marker, route trail; `map/Vehicle.kt` — vehicle art.
 - `nav/RouteClient.kt` — Nominatim + OSRM.
 - `car/` — CarAppService, NavigationTemplate screen, map-on-car-surface renderer, Places / Add stop / Trip (More) / Text ETA screens.
 - `ui/` — the themed phone screens (`ThemedScreen` base: cards, pills, toggles, staggered entrance), Saved places, Ride dashboard, Text ETA sheet, theme preview cards.
 - `tools/make_theme_styles.py` — generates the Neon / Wasteland / Tactical map styles from `gta.json`.
 
 ## Known gaps / next
-- No destination search on the car screen (phone only).
+- Lane-set and frontage-road decisions are heuristics on speed, live traffic and the tile data. They should be checked on the actual Dallas corridors and tuned (thresholds in `nav/RoadSnap.kt`).
+- The car map can't be panned by dragging: Android Auto only sends drag events with a Pan button, and the map's four button slots are in use.
 - OSRM demo server is best-effort; self-host OSRM/Valhalla if it gets flaky.

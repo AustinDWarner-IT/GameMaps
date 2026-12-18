@@ -53,6 +53,8 @@ object Settings {
 
     // Look
     val theme = choice("theme", "CITY")
+    /** Player marker: the theme's arrow or a vehicle (map/Vehicle.kt enum name). */
+    val vehicle = choice("vehicle", "ARROW")
 
     // Guidance
     val voice = toggle("voice", true)

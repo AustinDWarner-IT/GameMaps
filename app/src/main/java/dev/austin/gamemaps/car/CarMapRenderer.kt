@@ -46,6 +46,16 @@ class CarMapRenderer(
     private var style: Style? = null
     private var scope: CoroutineScope? = null
     private var zoomBias = 0.0
+    /** False while something else holds the camera (kept for Re-center). */
+    private var following = true
+    private var driver: dev.austin.gamemaps.map.MapDriver? = null
+    private var marker: dev.austin.gamemaps.map.VehicleMarkerView? = null
+
+    /** Called when the view leaves / returns to the default follow view (the map strip swaps Zoom for Re-center). */
+    var onViewChanged: (() -> Unit)? = null
+
+    /** Following the vehicle at the normal zoom. */
+    val isDefaultView: Boolean get() = following && zoomBias == 0.0 && CarHighlights.selected.value < 0
     private var surfaceW = 0
     private var surfaceH = 0
     /** Part of the surface not covered by the turn card / action strip (from the host). */
@@ -99,8 +109,13 @@ class CarMapRenderer(
         lanes.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             v.pivotX = v.width / 2f; v.pivotY = 0f; v.scaleX = hudScale; v.scaleY = hudScale
         }
+        // The vehicle marker sits above the map and its texture, under the HUD: never hidden by a layer.
+        val mk = dev.austin.gamemaps.map.VehicleMarkerView(pc).apply {
+            setLook(MapTheme.current, dev.austin.gamemaps.map.Vehicle.current)
+        }
+        marker = mk
         pres.setContentView(FrameLayout(pc).apply {
-            addView(mv); addView(overlay); addView(hud)
+            addView(mv); addView(overlay); addView(mk); addView(hud)
         })
         carOverlay = overlay
         carSpeed = speed; carLanes = lanes; carHud = hud
@@ -116,6 +131,8 @@ class CarMapRenderer(
         scope = sc
         mv.getMapAsync { m ->
             map = m
+            driver = dev.austin.gamemaps.map.MapDriver(m, mk, ::padding,
+                following = { following && CarHighlights.selected.value < 0 }, zoomBias = { zoomBias }).also { it.start() }
             sc.launch {
                 NavState.route.combine(NavState.stops) { r, _ -> r }
                     .collect { r -> style?.let { MapStyler.updateRoute(it, r) } }
@@ -140,11 +157,27 @@ class CarMapRenderer(
                     } else if (framed != null) {
                         framed = null
                         MapStyler.resetCamera(mm)
-                        refresh()
                     }
                 }
             }
-            sc.launch { NavState.location.collect { refresh(); refreshSpeed() } }
+            sc.launch { NavState.location.collect { refreshSpeed() } }
+            sc.launch {
+                Settings.vehicle.flow.collect { marker?.setLook(MapTheme.current, dev.austin.gamemaps.map.Vehicle.current) }
+            }
+            // Places listed on the Nearby screen: markers, and the highlighted one framed on the map.
+            sc.launch {
+                CarHighlights.places.combine(CarHighlights.selected) { ps, sel -> ps to sel }.collect { (ps, sel) ->
+                    val st = style ?: return@collect
+                    MapStyler.updateNearby(st, ps, sel)
+                    val mm = map ?: return@collect
+                    val pick = ps.getOrNull(sel)
+                    if (pick != null) {
+                        MapStyler.lookAt(mm, pick.point, 15.5)
+                    } else if (ps.isEmpty()) {
+                        driver?.recenter()
+                    }
+                }
+            }
             sc.launch { NavState.speedLimitKmh.collect { refreshSpeed() } }
             sc.launch { Settings.speedometer.flow.collect { refreshSpeed() } }
             sc.launch {
@@ -155,7 +188,6 @@ class CarMapRenderer(
             sc.launch {
                 Settings.changed.collect {
                     style?.let { MapStyler.applySettings(it) }
-                    refresh()
                 }
             }
             // Theme picked in Options (phone or car): reload the style when it changes.
@@ -196,13 +228,15 @@ class CarMapRenderer(
         val theme = MapTheme.current
         loadedTheme = theme
         carOverlay?.setTheme(theme)
+        marker?.setLook(theme, dev.austin.gamemaps.map.Vehicle.current)
         carSpeed?.setTheme(theme); carLanes?.setTheme(theme)
         style = null
         MapStyler.load(ctx, m, theme) { s ->
             style = s
+            driver?.style = s
             MapStyler.resetCamera(m)
             MapStyler.updateRoute(s, NavState.route.value)
-            refresh()
+            MapStyler.updateNearby(s, CarHighlights.places.value, CarHighlights.selected.value)
         }
     }
 
@@ -211,20 +245,20 @@ class CarMapRenderer(
     override fun onVisibleAreaChanged(visibleArea: Rect) {
         this.visibleArea = Rect(visibleArea)
         placeHud()
-        refresh()
     }
 
     fun toggleZoom() {
         zoomBias = if (zoomBias == 0.0) -1.5 else 0.0
-        refresh()
+        onViewChanged?.invoke()
     }
 
-    private fun refresh() {
-        val s = style; val m = map; val loc = NavState.location.value
-        if (s != null && m != null && loc != null) {
-            MapStyler.updatePlayer(s, m, loc, NavState.heading, zoomBias, padding(),
-                moveCamera = NavState.preview.value == null)
-        }
+    /** Back to following the vehicle at normal zoom. */
+    fun recenter() {
+        following = true
+        CarHighlights.selected.value = -1
+        zoomBias = 0.0
+        map?.let { MapStyler.resetCamera(it) }
+        onViewChanged?.invoke()
     }
 
     /**
@@ -245,6 +279,7 @@ class CarMapRenderer(
     }
 
     private fun teardown() {
+        driver?.stop(); driver = null; marker = null
         scope?.cancel(); scope = null
         mapView?.apply { onPause(); onStop(); onDestroy() }
         mapView = null; map = null; style = null; loadedTheme = null; carOverlay = null

@@ -39,6 +39,9 @@ class SettingsActivity : ThemedScreen() {
         header("Map theme")
         themeCarousel()
 
+        header("Your vehicle")
+        vehiclePicker()
+
         header("Places & sharing")
         val pc = card()
         val home = Places.home.value?.name ?: "not set"
@@ -223,6 +226,48 @@ class SettingsActivity : ThemedScreen() {
             setPadding(px(4f), 0, 0, px(4f))
         })
     }
+
+    /** Player marker: tiles showing each vehicle in the current theme's colors. Saved like every option. */
+    private fun vehiclePicker() {
+        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipToPadding = false }
+        val strip = LinearLayout(this).apply { setPadding(px(2f), px(6f), px(18f), px(10f)) }
+        scroll.addView(strip)
+        val current = dev.austin.gamemaps.map.Vehicle.current
+        dev.austin.gamemaps.map.Vehicle.entries.forEach { v ->
+            val picked = v == current
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.CENTER
+                setPadding(px(10f), px(12f), px(10f), px(10f))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = px(14f).toFloat()
+                    setColor(withAlpha(theme.hud.text, if (picked) 0x26 else 0x10))
+                    setStroke(px(if (picked) 2f else 1f), if (picked) theme.accent else withAlpha(theme.hud.text, 0x30))
+                }
+                contentDescription = v.label
+                addView(android.widget.ImageView(this@SettingsActivity).apply {
+                    setImageBitmap(dev.austin.gamemaps.map.VehicleArt.bitmap(v, theme, dp))
+                    scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                }, LinearLayout.LayoutParams(px(56f), px(56f)))
+                addView(TextView(this@SettingsActivity).apply {
+                    text = v.label; textSize = 12f; typeface = plain
+                    setTextColor(if (picked) theme.accent else muted)
+                    gravity = android.view.Gravity.CENTER
+                }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(6f) })
+                setOnClickListener {
+                    if (v == dev.austin.gamemaps.map.Vehicle.current) return@setOnClickListener
+                    Settings.vehicle.set(v.name)
+                    vehicleX = scroll.scrollX
+                    render(animate = false)
+                }
+            }
+            pressable(tile)
+            strip.addView(tile, LinearLayout.LayoutParams(px(96f), -2).apply { marginEnd = px(10f) })
+        }
+        content.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        if (vehicleX >= 0) scroll.post { scroll.scrollTo(vehicleX, 0) }
+    }
+    private var vehicleX = -1
 
     private fun pickTheme(t: MapTheme, tile: View, scroll: HorizontalScrollView) {
         if (t == theme) return

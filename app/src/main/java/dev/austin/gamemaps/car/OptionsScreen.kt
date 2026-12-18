@@ -14,6 +14,7 @@ import dev.austin.gamemaps.settings.Settings
 
 /** Car-screen toggles. Hosts cap list length while driving, so most-used come first. */
 class OptionsScreen(carContext: CarContext) : Screen(carContext) {
+    init { watchParked() }
 
     private val options = listOf(
         "Voice guidance" to Settings.voice,
@@ -29,7 +30,9 @@ class OptionsScreen(carContext: CarContext) : Screen(carContext) {
         "Metric units" to Settings.metric,
     )
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = parkedOnly("Options") { build() }
+
+    private fun build(): Template {
         val limit = if (carContext.carAppApiLevel >= 2) {
             carContext.getCarService(ConstraintManager::class.java)
                 .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)

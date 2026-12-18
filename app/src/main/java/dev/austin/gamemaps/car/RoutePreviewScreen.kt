@@ -93,14 +93,14 @@ class RoutePreviewScreen(carContext: CarContext, private val place: Place) : Scr
 }
 
 /** A one-character placeholder carrying [span], then "  ·  [rest]" when there is one. */
-private fun spanned(span: Any, rest: String?): CharSequence {
+internal fun spanned(span: Any, rest: String?): CharSequence {
     val s = SpannableString(if (rest == null) " " else "   ·  $rest")
     s.setSpan(span, 0, 1, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
     return s
 }
 
 /** The same units and rounding as [dev.austin.gamemaps.nav.formatDistance], for the car host. */
-private fun carDistance(meters: Double): Distance {
+internal fun carDistance(meters: Double): Distance {
     if (Settings.metric.value) {
         return if (meters < 1000) {
             Distance.create(((meters / 10).roundToInt() * 10).coerceAtLeast(10).toDouble(), Distance.UNIT_METERS)

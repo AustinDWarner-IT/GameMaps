@@ -28,6 +28,13 @@ class GameMapsApp : Application() {
                 .collect { dev.austin.gamemaps.nav.Commute.schedule(this@GameMapsApp) }
         }
 
+        // A route keeps GPS + the navigation notification alive; arriving / ending it lets go.
+        MainScope().launch {
+            NavState.route.collect { r ->
+                dev.austin.gamemaps.nav.LocationService.setNavigating(this@GameMapsApp, r != null)
+            }
+        }
+
         // Changing a route option mid-trip re-routes right away.
         MainScope().launch {
             combine(

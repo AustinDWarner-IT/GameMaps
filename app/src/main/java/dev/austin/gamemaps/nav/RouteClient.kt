@@ -79,9 +79,17 @@ object RouteClient {
     private val tomtomKey = dev.austin.gamemaps.BuildConfig.TOMTOM_KEY
     val hasTraffic: Boolean get() = tomtomKey.isNotBlank()
 
-    /** Traffic-aware TomTom routing when a key is set, otherwise OSRM (no traffic). */
-    suspend fun route(from: Point, to: Point, via: List<Point> = emptyList()): Route =
-        if (hasTraffic) tomtomRoute(from, to, via) else osrmRoute(from, to, via)
+    /**
+     * Traffic-aware TomTom routing when a key is set, otherwise OSRM (no traffic).
+     * [heading] = direction you're driving (degrees): the route then starts that way on the road
+     * you're on instead of turning you around (TomTom `vehicleHeading`, OSRM `bearings`).
+     * [allowTolls] overrides "Avoid tolls" (used when you're already on a toll road).
+     */
+    suspend fun route(
+        from: Point, to: Point, via: List<Point> = emptyList(),
+        heading: Double? = null, allowTolls: Boolean = false,
+    ): Route =
+        if (hasTraffic) tomtomRoute(from, to, via, heading, allowTolls) else osrmRoute(from, to, via, heading)
 
     /**
      * On-foot route (walking back to the parked car). TomTom's pedestrian profile with a key,
@@ -138,15 +146,18 @@ object RouteClient {
         }.sortedBy { it.durationS }
     }
 
-    private fun tomtomUrl(stops: List<Point>): String {
+    private fun tomtomUrl(stops: List<Point>, heading: Double? = null, allowTolls: Boolean = false): String {
         val locs = stops.joinToString(":") { "${it.latitude()},${it.longitude()}" }
         return "https://api.tomtom.com/routing/1/calculateRoute/$locs/json" +
             "?key=$tomtomKey&traffic=true&travelMode=car&routeType=fastest" +
-            "&instructionsType=text&language=en-US&sectionType=lanes&sectionType=speedLimit&sectionType=traffic" + tomtomAvoid()
+            "&instructionsType=text&language=en-US&sectionType=lanes&sectionType=speedLimit&sectionType=traffic" + tomtomAvoid(allowTolls) +
+            (heading?.let { "&vehicleHeading=${Math.round(it) % 360}" } ?: "")
     }
 
-    private suspend fun tomtomRoute(from: Point, to: Point, via: List<Point>): Route = withContext(Dispatchers.IO) {
-        val json = JSONObject(get(tomtomUrl(listOf(from) + via + to)))
+    private suspend fun tomtomRoute(
+        from: Point, to: Point, via: List<Point>, heading: Double?, allowTolls: Boolean,
+    ): Route = withContext(Dispatchers.IO) {
+        val json = JSONObject(get(tomtomUrl(listOf(from) + via + to, heading, allowTolls)))
         parseTomTom(json.getJSONArray("routes").getJSONObject(0))
     }
 
@@ -234,19 +245,25 @@ object RouteClient {
     }
 
     /** Route preferences. Only TomTom honors them; the public OSRM server rejects `exclude`. */
-    private fun tomtomAvoid(): String = buildString {
-        if (Settings.avoidTolls.value) append("&avoid=tollRoads")
+    private fun tomtomAvoid(allowTolls: Boolean = false): String = buildString {
+        if (Settings.avoidTolls.value && !allowTolls) append("&avoid=tollRoads")
         if (Settings.avoidHighways.value) append("&avoid=motorways")
         if (Settings.avoidFerries.value) append("&avoid=ferries")
     }
 
-    private fun osrmUrl(stops: List<Point>): String {
+    private fun osrmUrl(stops: List<Point>, heading: Double? = null): String {
         val coords = stops.joinToString(";") { "${it.longitude()},${it.latitude()}" }
-        return "$ROUTER_BASE/route/v1/driving/$coords?overview=full&geometries=geojson&steps=true"
+        // Only the start gets a bearing (±45°): leave the road you're on in the direction you're driving.
+        val bearings = heading?.let { h ->
+            "&bearings=${Math.round(h) % 360},45" + ";".repeat(stops.size - 1) + "&continue_straight=true"
+        } ?: ""
+        return "$ROUTER_BASE/route/v1/driving/$coords?overview=full&geometries=geojson&steps=true$bearings"
     }
 
-    private suspend fun osrmRoute(from: Point, to: Point, via: List<Point>): Route = withContext(Dispatchers.IO) {
-        val json = JSONObject(get(osrmUrl(listOf(from) + via + to)))
+    private suspend fun osrmRoute(from: Point, to: Point, via: List<Point>, heading: Double?): Route = withContext(Dispatchers.IO) {
+        val json = JSONObject(runCatching { get(osrmUrl(listOf(from) + via + to, heading)) }
+            // A bearing that matches no road nearby makes OSRM give up: retry without it.
+            .getOrElse { if (heading != null) get(osrmUrl(listOf(from) + via + to)) else throw it })
         if (json.optString("code") != "Ok") error("Routing failed: ${json.optString("message")}")
         parseOsrm(json.getJSONArray("routes").getJSONObject(0))
     }
