@@ -59,10 +59,28 @@ Voice: each turn is called out when it appears, ~20 s before ("In a quarter mile
 ## Android Auto (sideload)
 The car screen adapts to the head unit: the map and HUD rebuild for whatever size and density the truck reports (800x480 up to wide 1920x720 panels), the speedometer and lane arrows scale to the screen, and they stay inside the part the turn card doesn't cover.
 
-1. Android Auto settings on phone → tap **Version** ~10x → developer settings unlocked.
-2. ⋮ menu → **Developer settings** → enable **Unknown sources**.
-3. Plug into the truck. "Game Maps" shows in the launcher.
-4. Set the destination on the phone; the car screen follows.
+Android Auto only lists a Car App Library app that Android records as installed by Google Play. Its **Unknown sources** developer setting does not cover these apps, and an install from Android Studio or `adb install` (even with `-i com.android.vending`) is recorded as requested by the shell, which Android Auto refuses. [UnknownAuto](https://github.com/GitMag/UnknownAuto) (open source, free) installs the APK through the phone's own installer with Google Play as the installer, which Android Auto accepts.
+
+One-time setup:
+1. Build UnknownAuto from its repo (`./build.sh`, with `JAVA_HOME` and `ANDROID_HOME` pointing at your JDK 17 and SDK) and `adb install` it. It doesn't need the Play label itself.
+2. Don't start Shizuku. On Samsung, the label sticks only when UnknownAuto opens the installer itself; Samsung's installer drops it when the shell (Shizuku) does.
+
+Every time you install a new build:
+1. Build Game Maps, then put the APK where UnknownAuto picks it up:
+   `adb push app/build/outputs/apk/debug/app-debug.apk /sdcard/Android/data/com.mag.unknownauto/files/pending.apk`
+   (or copy it to the phone and use **Load APK or XAPK…** in UnknownAuto).
+2. Open UnknownAuto → **Install Game Maps for Android Auto**. The first time, allow **Install unknown apps** for UnknownAuto, go back and tap Install again. Confirm **Update**.
+3. UnknownAuto shows "✔ Game Maps installed — Android Auto will accept it". To check by hand:
+   `adb shell dumpsys package dev.austin.gamemaps | grep -E 'installerPackageName|initiatingPackageName'`
+   should show `installerPackageName=com.android.vending` and `initiatingPackageName=com.google.android.packageinstaller`.
+4. Plug into the truck. "Game Maps" shows in the launcher (also listed in Android Auto settings → **Customize launcher**).
+5. Set the destination on the phone; the car screen follows.
+
+A plain Android Studio / `adb install -r` update drops the label again, and Android Auto hides the app until you reinstall through UnknownAuto. Keep the same signing key and don't lower `versionCode`, or the install fails.
+
+If Android Auto still hides it, its own verdict is in `adb shell dumpsys activity service com.google.android.projection.gearhead | grep -E 'CAR.VALIDATOR.*gamemaps'` (open **Customize launcher** first so it re-checks). No line for Game Maps means it was accepted.
+
+Tested on a Samsung Galaxy with Android 17 and Android Auto 18.2.
 
 Test without the truck: install the **Desktop Head Unit** (SDK Manager → SDK Tools → Android Auto Desktop Head Unit Emulator), start head unit server in AA developer settings, then `adb forward tcp:5277 tcp:5277` and run `desktop-head-unit`.
 
