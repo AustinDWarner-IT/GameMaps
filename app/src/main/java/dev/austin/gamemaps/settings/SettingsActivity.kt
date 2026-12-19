@@ -80,6 +80,7 @@ class SettingsActivity : ThemedScreen() {
         toggle(m, "Show traffic$noKey", Settings.traffic); divider(m)
         toggle(m, "3D driving view", Settings.drivingView, "Tilts and zooms in on your arrow while navigating"); divider(m)
         toggle(m, "North up", Settings.northUp, "Off = map turns with you"); divider(m)
+        toggle(m, "Live weather", Settings.liveWeather, "Nordic: real clouds, rain and snow where you are"); divider(m)
         toggle(m, "Auto-zoom with speed", Settings.autoZoom)
 
         header("Car screen")

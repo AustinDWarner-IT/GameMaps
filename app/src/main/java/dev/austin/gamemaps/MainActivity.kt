@@ -58,6 +58,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var mapView: MapView
     /** Player marker drawn over the map, and the per-frame camera/marker/trail driver. */
     private lateinit var marker: dev.austin.gamemaps.map.VehicleMarkerView
+    /** Live clouds / rain / snow on themes with live weather (Nordic). */
+    private lateinit var weatherView: dev.austin.gamemaps.weather.WeatherOverlayView
     private var driver: dev.austin.gamemaps.map.MapDriver? = null
     /** Turn-by-turn card shown instead of a second map while Android Auto is connected. */
     private lateinit var companion: dev.austin.gamemaps.ui.CarCompanionView
@@ -93,12 +95,18 @@ class MainActivity : ComponentActivity() {
         val root = findViewById<FrameLayout>(R.id.root)
         root.addView(marker, root.indexOfChild(findViewById(R.id.map_overlay)) + 1,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Weather sits over the theme texture, under the vehicle marker.
+        weatherView = dev.austin.gamemaps.weather.WeatherOverlayView(this)
+        root.addView(weatherView, root.indexOfChild(findViewById(R.id.map_overlay)) + 1,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         companion = dev.austin.gamemaps.ui.CarCompanionView(this, onEnd = { endRoute() }, onShowMap = { companionDismissed = true; showCompanion(false) })
         root.addView(companion, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         companion.visibility = View.GONE
         mapView.onCreate(savedInstanceState)
         mapView.getMapAsync { m ->
             map = m
+            weatherView.map = m
+            m.addOnCameraMoveListener { weatherView.invalidate() }
             driver = dev.austin.gamemaps.map.MapDriver(m, marker, padding = { camPadding() }, following = { following })
                 .also { if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) it.start() }
             // Any pan/zoom/fling by your finger pauses follow mode until Re-center.
@@ -296,6 +304,16 @@ class MainActivity : ComponentActivity() {
                     Settings.changed.collect {
                         style?.let { MapStyler.applySettings(it) }
                     }
+                }
+                launch {
+                    combine(dev.austin.gamemaps.weather.Weather.now, Settings.changed) { w, _ -> w }.collect { w ->
+                        weatherView.refresh()
+                        findViewById<CompassView>(R.id.compass).setWeather(
+                            if (dev.austin.gamemaps.weather.Weather.enabled) w?.chip(Settings.metric.value) else null)
+                    }
+                }
+                launch {
+                    dev.austin.gamemaps.weather.Clouds.mosaic.collect { style?.let { MapStyler.updateClouds(it) } }
                 }
                 launch {
                     Settings.vehicle.flow.collect { marker.setLook(MapTheme.current, dev.austin.gamemaps.map.Vehicle.current) }

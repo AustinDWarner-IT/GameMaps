@@ -21,6 +21,8 @@ class GameMapsApp : Application() {
         dev.austin.gamemaps.nav.Parking.init(this)
         dev.austin.gamemaps.nav.Commute.init(this)
         Voice.init(this)
+        // Live clouds and weather (only fetches while a theme with live weather is picked).
+        dev.austin.gamemaps.weather.Weather.start(MainScope())
 
         // Commute heads-up: keep the alarms armed, and re-arm when its switches change.
         MainScope().launch {

@@ -44,6 +44,8 @@ enum class MapTheme(
     val iconFill: Int,
     val iconGlyph: Int,
     val iconOutline: Int,
+    /** Real clouds, rain and snow from where you are drawn over the map (weather/). */
+    val liveWeather: Boolean = false,
 ) {
     CITY(
         label = "City (GTA-style)", asset = "styles/gta.json",
@@ -81,6 +83,7 @@ enum class MapTheme(
         ),
         overlay = Overlay.FROST, compass = Compass.BAR, iconFrame = IconFrame.DIAMOND,
         iconFill = 0xE61A1D21.toInt(), iconGlyph = 0xFFE8D9A8.toInt(), iconOutline = 0xFFC9A54A.toInt(),
+        liveWeather = true,
     ),
     NEON(
         label = "Neon (cyberpunk-style)", asset = "styles/neon.json",
