@@ -37,6 +37,12 @@ import org.maplibre.android.style.layers.PropertyFactory.textSize
 import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.sources.TileSet
 import org.maplibre.android.style.sources.VectorSource
+import org.maplibre.android.style.sources.ImageSource
+import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
+import org.maplibre.android.style.layers.PropertyFactory.rasterFadeDuration
+import dev.austin.gamemaps.weather.Clouds
+import dev.austin.gamemaps.weather.Weather
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
@@ -171,6 +177,7 @@ object MapStyler {
             // The player marker is a view over the map (see MapDriver), not a style layer.
             applySettings(style)
             updateParked(style)
+            updateClouds(style)
             onReady(style)
         }
     }
@@ -207,6 +214,37 @@ object MapStyler {
         style.getLayer(TRAFFIC_LAYER)?.setProperties(
             visibility(if (Settings.traffic.value) Property.VISIBLE else Property.NONE)
         )
+        updateClouds(style)
+    }
+
+    private const val CLOUD_SRC = "clouds-src"
+    private const val CLOUD_LAYER = "clouds"
+
+    /**
+     * Real satellite clouds ([Clouds]) over the land, under labels and the route. Strong when
+     * zoomed out, gone by street zoom (the picture is ~2 km a pixel). Call when the picture or
+     * settings change; hides itself on themes without live weather.
+     */
+    fun updateClouds(style: Style) {
+        if (!style.isFullyLoaded) return
+        val m = Clouds.mosaic.value
+        if (!Weather.enabled || m == null) {
+            style.getLayer(CLOUD_LAYER)?.setProperties(visibility(Property.NONE))
+            return
+        }
+        val src = style.getSourceAs<ImageSource>(CLOUD_SRC)
+        if (src == null) {
+            style.addSource(ImageSource(CLOUD_SRC, m.quad, m.bitmap))
+            val layer = RasterLayer(CLOUD_LAYER, CLOUD_SRC).withProperties(
+                rasterOpacity(interpolate(linear(), zoom(), stop(4, 0.95f), stop(9, 0.85f), stop(11, 0.55f), stop(12.5, 0f))),
+                rasterFadeDuration(0f),
+            )
+            if (style.getLayer("road-label") != null) style.addLayerBelow(layer, "road-label") else style.addLayer(layer)
+        } else {
+            src.setCoordinates(m.quad)
+            src.setImage(m.bitmap)
+        }
+        style.getLayer(CLOUD_LAYER)?.setProperties(visibility(Property.VISIBLE))
     }
 
     /**

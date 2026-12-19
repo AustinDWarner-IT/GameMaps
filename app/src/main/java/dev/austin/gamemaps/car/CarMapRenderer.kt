@@ -86,6 +86,7 @@ class CarMapRenderer(
         val mv = MapView(pres.context)
         // Map + the theme's texture overlay (paper / frost / vignette).
         val overlay = MapOverlayView(pres.context).apply { setTheme(MapTheme.current) }
+        val weather = dev.austin.gamemaps.weather.WeatherOverlayView(pres.context, inCar = true)
         // Speedometer + lane arrows sit inside the part of the screen the host leaves uncovered.
         val pc = pres.context
         val d = pc.resources.displayMetrics.density
@@ -115,7 +116,7 @@ class CarMapRenderer(
         }
         marker = mk
         pres.setContentView(FrameLayout(pc).apply {
-            addView(mv); addView(overlay); addView(mk); addView(hud)
+            addView(mv); addView(overlay); addView(weather); addView(mk); addView(hud)
         })
         carOverlay = overlay
         carSpeed = speed; carLanes = lanes; carHud = hud
@@ -131,6 +132,8 @@ class CarMapRenderer(
         scope = sc
         mv.getMapAsync { m ->
             map = m
+            weather.map = m
+            m.addOnCameraMoveListener { weather.invalidate() }
             driver = dev.austin.gamemaps.map.MapDriver(m, mk, ::padding,
                 following = { following && CarHighlights.selected.value < 0 }, zoomBias = { zoomBias }).also { it.start() }
             sc.launch {
@@ -189,6 +192,13 @@ class CarMapRenderer(
                 Settings.changed.collect {
                     style?.let { MapStyler.applySettings(it) }
                 }
+            }
+            sc.launch {
+                kotlinx.coroutines.flow.combine(dev.austin.gamemaps.weather.Weather.now, Settings.changed) { w, _ -> w }
+                    .collect { weather.refresh() }
+            }
+            sc.launch {
+                dev.austin.gamemaps.weather.Clouds.mosaic.collect { style?.let { MapStyler.updateClouds(it) } }
             }
             // Theme picked in Options (phone or car): reload the style when it changes.
             sc.launch { Settings.theme.flow.collect { if (MapTheme.current != loadedTheme) loadStyle() } }

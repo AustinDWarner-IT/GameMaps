@@ -82,6 +82,7 @@ class SettingsActivity : ThemedScreen() {
         toggle(m, "Close-up at turns & exits", Settings.junctionView, "Drops to a low, vehicle-level view as you reach a turn or exit"); divider(m)
         toggle(m, "3D buildings", Settings.buildings3d, "Shows buildings in 3D when zoomed in"); divider(m)
         toggle(m, "North up", Settings.northUp, "Off = map turns with you"); divider(m)
+        toggle(m, "Live weather", Settings.liveWeather, "Nordic: real clouds, rain and snow where you are"); divider(m)
         toggle(m, "Auto-zoom with speed", Settings.autoZoom)
 
         header("Car screen")

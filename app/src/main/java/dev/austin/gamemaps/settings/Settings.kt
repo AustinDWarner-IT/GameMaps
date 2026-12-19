@@ -72,6 +72,8 @@ object Settings {
     val autoZoom = toggle("auto_zoom", true)
     /** Tilted, closer camera that looks down the road while navigating. */
     val drivingView = toggle("driving_view", true)
+    /** Live clouds, rain and snow on themes that support it (Nordic). */
+    val liveWeather = toggle("live_weather", true)
 
     // Starting a route
     /** Show the different ways there (and pick one) before driving. */
