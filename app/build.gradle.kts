@@ -57,6 +57,8 @@ dependencies {
 
     // MapLibre (open-source map renderer, no API key)
     implementation("org.maplibre.gl:android-sdk:11.8.0")
+    // The network client MapLibre already uses, so saved map areas can answer its requests.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation("junit:junit:4.13.2")
     // Real org.json for unit tests (Android's copy is a stub off-device).

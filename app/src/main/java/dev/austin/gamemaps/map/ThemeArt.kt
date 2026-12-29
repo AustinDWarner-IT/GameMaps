@@ -102,6 +102,37 @@ object ThemeArt {
                     c.drawLine(cx + sx * h, cy + sy * h, cx + sx * h, cy + sy * (h - k), line)
                 }
             }
+            IconFrame.ORBIT -> {
+                // A little world: dark disc, thin rim, and a tilted orbit with a moon on it.
+                fill.color = theme.iconFill
+                c.drawCircle(cx, cy, r * 0.84f, fill)
+                line.color = theme.iconOutline; line.strokeWidth = 1.2f * density
+                c.drawCircle(cx, cy, r * 0.84f, line)
+                line.color = (0x88 shl 24) or (theme.iconOutline and 0xFFFFFF); line.strokeWidth = 1f * density
+                c.save(); c.rotate(-28f, cx, cy)
+                val orbit = android.graphics.RectF(cx - r, cy - r * 0.94f, cx + r, cy + r * 0.94f)
+                // Left open where the moon trails off, so it reads as motion.
+                c.drawArc(orbit, 20f, 250f, false, line)
+                fill.color = 0xFFFF9F45.toInt()
+                c.drawCircle(cx + r * 0.94f, cy + r * 0.3f, 2.3f * density, fill)
+                c.restore()
+            }
+            IconFrame.SEAL -> {
+                // Red name seal: carved square with slightly uneven edges and a thin carved border.
+                val h = r * 0.9f
+                val seal = Path().apply {
+                    moveTo(cx - h, cy - h * 0.94f); lineTo(cx - h * 0.2f, cy - h); lineTo(cx + h * 0.96f, cy - h * 0.95f)
+                    lineTo(cx + h, cy + h * 0.1f); lineTo(cx + h * 0.95f, cy + h); lineTo(cx + h * 0.1f, cy + h * 0.95f)
+                    lineTo(cx - h * 0.95f, cy + h); lineTo(cx - h * 0.96f, cy); close()
+                }
+                fill.color = theme.iconFill
+                fill.pathEffect = android.graphics.CornerPathEffect(3 * density)
+                c.drawPath(seal, fill)
+                fill.pathEffect = null
+                line.color = (0xCC shl 24) or (theme.iconOutline and 0xFFFFFF); line.strokeWidth = 1f * density
+                val b = h * 0.78f
+                c.drawRoundRect(android.graphics.RectF(cx - b, cy - b, cx + b, cy + b), 2 * density, 2 * density, line)
+            }
             IconFrame.DIAMOND -> {
                 val d = Path().apply {
                     moveTo(cx, cy - r); lineTo(cx + r, cy); lineTo(cx, cy + r); lineTo(cx - r, cy); close()
@@ -119,6 +150,8 @@ object ThemeArt {
             IconFrame.HEX -> r * 0.5f
             IconFrame.PLATE -> r * 0.52f
             IconFrame.BRACKET -> r * 0.5f
+            IconFrame.ORBIT -> r * 0.48f
+            IconFrame.SEAL -> r * 0.48f
         }
         val weight = if (theme.iconFrame == IconFrame.DIAMOND) 1.3f else 1.8f
         drawGlyph(c, cat, cx, cy, glyphR, theme.iconGlyph, weight * density, theme.hud.serif)
@@ -325,12 +358,18 @@ object ThemeArt {
      * Road incident marker: the theme's card color with a ring that says how bad it is
      * (red for closures, crashes, hazards and bad weather; amber for work zones and stalled cars).
      */
-    fun incident(theme: MapTheme, kind: dev.austin.gamemaps.nav.IncidentKind, density: Float): Bitmap {
+    fun incident(theme: MapTheme, kind: dev.austin.gamemaps.nav.IncidentKind, density: Float): Bitmap =
+        badge(theme, if (kind.severe) 0xFFE5393B.toInt() else 0xFFFFA726.toInt(), kind.glyph, density)
+
+    /** Weather waiting for you there: like the incident markers, with a sky blue ring. */
+    fun weather(theme: MapTheme, kind: dev.austin.gamemaps.weather.WeatherKind, density: Float): Bitmap =
+        badge(theme, 0xFF4FA8FF.toInt(), kind.glyph, density)
+
+    private fun badge(theme: MapTheme, ring: Int, glyph: String, density: Float): Bitmap {
         val size = (42 * density).toInt()
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val ring = if (kind.severe) 0xFFE5393B.toInt() else 0xFFFFA726.toInt()
         val cx = size / 2f; val cy = size / 2f
         // Soft glow, plate, ring, glyph.
         p.color = (ring and 0x00FFFFFF) or 0x55000000
@@ -341,7 +380,7 @@ object ThemeArt {
         c.drawCircle(cx, cy, size / 2f - 5 * density, p)
         p.style = Paint.Style.FILL; p.color = 0xFFFFFFFF.toInt()
         p.textAlign = Paint.Align.CENTER; p.textSize = 17 * density
-        c.drawText(kind.glyph, cx, cy - (p.descent() + p.ascent()) / 2f, p)
+        c.drawText(glyph, cx, cy - (p.descent() + p.ascent()) / 2f, p)
         return bmp
     }
 
@@ -400,6 +439,38 @@ object ThemeArt {
                 }
                 p.style = Paint.Style.FILL; c.drawCircle(m, m, 2.6f * density, p)
             }
+            MapTheme.SPACE -> {
+                // Ringed planet: the ring passes behind the top half and in front of the bottom half.
+                val ring = android.graphics.RectF(m * 0.1f, m * 0.68f, m * 1.9f, m * 1.32f)
+                val pr = m * 0.52f
+                c.save(); c.rotate(-22f, m, m)
+                p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND
+                fun half(start: Float) {
+                    p.color = 0xFF04060C.toInt(); p.strokeWidth = 6 * density; c.drawArc(ring, start, 180f, false, p)
+                    p.color = theme.accent; p.strokeWidth = 3 * density; c.drawArc(ring, start, 180f, false, p)
+                }
+                half(180f)
+                p.style = Paint.Style.FILL
+                p.color = 0xFF04060C.toInt(); c.drawCircle(m, m, pr + 2 * density, p)
+                p.shader = android.graphics.RadialGradient(m * 0.8f, m * 0.72f, pr * 1.7f, 0xFFFFD39A.toInt(), 0xFFF07A1E.toInt(), android.graphics.Shader.TileMode.CLAMP)
+                c.drawCircle(m, m, pr, p)
+                p.shader = null; p.style = Paint.Style.STROKE
+                half(0f)
+                c.restore()
+            }
+            MapTheme.SAMURAI -> {
+                // Red sun with a torii gate.
+                p.color = 0xFFFBF6EA.toInt(); c.drawCircle(m, m, m * 0.92f, p)
+                p.color = theme.accent; c.drawCircle(m, m, m * 0.8f, p)
+                p.color = 0xFFFBF6EA.toInt()
+                val roof = Path().apply {
+                    moveTo(m * 0.42f, m * 0.58f); quadTo(m, m * 0.74f, m * 1.58f, m * 0.58f)
+                    lineTo(m * 1.52f, m * 0.76f); quadTo(m, m * 0.88f, m * 0.48f, m * 0.76f); close()
+                }
+                c.drawPath(roof, p)
+                c.drawRect(m * 0.6f, m * 0.98f, m * 1.4f, m * 1.08f, p)
+                for (x in listOf(0.7f, 1.18f)) c.drawRect(m * x, m * 0.8f, m * (x + 0.12f), m * 1.5f, p)
+            }
             MapTheme.NORDIC -> {
                 val tri = Path().apply {
                     moveTo(m * 0.35f, m * 0.45f); lineTo(m * 1.65f, m * 0.45f); lineTo(m, m * 1.7f); close()
@@ -426,8 +497,10 @@ object ThemeArt {
             MapTheme.NEON -> 0.74f
             MapTheme.WASTELAND -> 0.66f
             MapTheme.TACTICAL -> 0.8f  // flat chevron
+            MapTheme.SPACE -> 0.72f
+            MapTheme.SAMURAI -> 0.64f  // arrowhead
         }
-        val inset = if (theme == MapTheme.FRONTIER) 0.24f else 0.16f
+        val inset = if (theme == MapTheme.FRONTIER || theme == MapTheme.SPACE) 0.24f else 0.16f
         val path = Path().apply {
             moveTo(s / 2f, s * 0.06f)
             lineTo(s * (1 - inset), s * 0.9f)

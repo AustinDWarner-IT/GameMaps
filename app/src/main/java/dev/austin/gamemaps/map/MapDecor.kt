@@ -22,7 +22,7 @@ import kotlin.random.Random
 
 /**
  * Drawn over the map tiles (never touchable): a dark vignette for City,
- * paper grain + burnt edges for Frontier, frosted edges for Nordic.
+ * paper grain + burnt edges for Frontier, frosted edges for Nordic, stars for Space, petals for Samurai.
  */
 class MapOverlayView @JvmOverloads constructor(
     ctx: Context, attrs: AttributeSet? = null,
@@ -45,6 +45,8 @@ class MapOverlayView @JvmOverloads constructor(
             Overlay.VIGNETTE -> null
             Overlay.SCANLINES -> lineShader(0xFF000000.toInt(), 0x2A, every = 3, grid = false)
             Overlay.DUST -> noiseShader(0xFF2A1A0C.toInt(), 70, fibers = true)
+            Overlay.STARS -> null
+            Overlay.RICE_PAPER -> noiseShader(0xFF7A6A4E.toInt(), 30, fibers = true)
             Overlay.GRID -> lineShader(0xFF8FF0A0.toInt(), 0x16, every = (48 * resources.displayMetrics.density).toInt(), grid = true)
         }
         rebuildEdge()
@@ -64,15 +66,51 @@ class MapOverlayView @JvmOverloads constructor(
             Overlay.SCANLINES -> intArrayOf(0, 0x1407081A, 0x662A0A40, 0xCC07081A.toInt()) to floatArrayOf(0f, 0.5f, 0.82f, 1f)
             // Burnt, sooty edges.
             Overlay.DUST -> intArrayOf(0, 0x22301E0C, 0x88301E0C.toInt(), 0xDD1A1007.toInt()) to floatArrayOf(0f, 0.5f, 0.82f, 1f)
+            // Deep space closing in, with a little blue in it.
+            Overlay.STARS -> intArrayOf(0, 0x1004060C, 0x88040814.toInt(), 0xE602030A.toInt()) to floatArrayOf(0f, 0.5f, 0.84f, 1f)
+            // Diluted ink wash around the page.
+            Overlay.RICE_PAPER -> intArrayOf(0, 0x0A3A332B, 0x333A332B, 0x883A332B.toInt()) to floatArrayOf(0f, 0.55f, 0.86f, 1f)
             // Night-vision falloff.
             Overlay.GRID -> intArrayOf(0, 0x10050A06, 0x77050A06, 0xDD020503.toInt()) to floatArrayOf(0f, 0.5f, 0.84f, 1f)
         }
         edge.shader = RadialGradient(width / 2f, height / 2f, r, colors, stops, Shader.TileMode.CLAMP)
+        scatter()
+    }
+
+    /** Star specks (Space) or drifting blossom petals (Samurai): only near the edges, so the road stays clear. */
+    private class Bit(val x: Float, val y: Float, val size: Float, val turn: Float, val color: Int)
+    private var bits: List<Bit> = emptyList()
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val petal = Path().apply { // unit petal with the notch cherry petals have
+        moveTo(0f, 1f); cubicTo(-0.9f, 0.4f, -0.7f, -0.8f, -0.18f, -1f); lineTo(0f, -0.72f); lineTo(0.18f, -1f)
+        cubicTo(0.7f, -0.8f, 0.9f, 0.4f, 0f, 1f); close()
+    }
+
+    private fun scatter() {
+        val stars = theme.overlay == Overlay.STARS
+        if (!stars && theme.overlay != Overlay.RICE_PAPER) { bits = emptyList(); return }
+        val rnd = Random(11)
+        val dp = resources.displayMetrics.density
+        bits = List(if (stars) 260 else 30) {
+            val x = rnd.nextFloat(); val y = rnd.nextFloat()
+            // 0 in the middle of the screen, 1 at its edges.
+            val out = maxOf(kotlin.math.abs(x - 0.5f), kotlin.math.abs(y - 0.5f)) * 2
+            val fade = ((out - 0.45f) / 0.55f).coerceIn(0f, 1f)
+            val k = rnd.nextFloat()
+            val alpha = (fade * (if (stars) 60 + 170 * k else 215f)).toInt()
+            val color = when { !stars -> 0xF2A7B5; k > 0.93f -> 0xFFC38A; k > 0.7f -> 0x9FD4FF; else -> 0xFFFFFF }
+            Bit(x * width, y * height, dp * (if (stars) 0.4f + 0.9f * k * k else 5f + 4f * k), rnd.nextFloat() * 360, (alpha shl 24) or color)
+        }.filter { it.color ushr 24 > 8 }
     }
 
     override fun onDraw(c: Canvas) {
         if (grain.shader != null) c.drawPaint(grain)
         c.drawPaint(edge)
+        for (b in bits) {
+            ink.color = b.color
+            if (theme.overlay == Overlay.STARS) c.drawCircle(b.x, b.y, b.size, ink)
+            else { c.save(); c.translate(b.x, b.y); c.rotate(b.turn); c.scale(b.size, b.size); c.drawPath(petal, ink); c.restore() }
+        }
     }
 
     /** Tileable horizontal scanlines (every [every] px), or a square grid with faint scanlines. */

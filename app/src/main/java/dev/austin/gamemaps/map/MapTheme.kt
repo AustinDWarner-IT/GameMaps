@@ -15,13 +15,13 @@ data class HudStyle(
 )
 
 /** Map decoration drawn over the tiles. */
-enum class Overlay { VIGNETTE, PARCHMENT, FROST, SCANLINES, DUST, GRID }
+enum class Overlay { VIGNETTE, PARCHMENT, FROST, SCANLINES, DUST, GRID, STARS, RICE_PAPER }
 
 /** Heading widget: none, a compass rose, or a horizontal compass strip. */
 enum class Compass { NONE, ROSE, BAR }
 
 /** POI marker frame drawn around each category glyph. */
-enum class IconFrame { BLIP, STAMP, DIAMOND, HEX, PLATE, BRACKET }
+enum class IconFrame { BLIP, STAMP, DIAMOND, HEX, PLATE, BRACKET, ORBIT, SEAL }
 
 /**
  * A map look: the style JSON in assets/styles/ plus everything drawn on top of it.
@@ -123,6 +123,31 @@ enum class MapTheme(
         ),
         overlay = Overlay.GRID, compass = Compass.BAR, iconFrame = IconFrame.BRACKET,
         iconFill = 0xCC070D09.toInt(), iconGlyph = 0xFFB8FFC4.toInt(), iconOutline = 0xFF8FF0A0.toInt(),
+    ),
+    SPACE(
+        label = "Space (starship console)", asset = "styles/space.json",
+        routeColor = "#ff9f45", routeCasing = "#2b1503",
+        arrowFill = 0xFFEAF4FF.toInt(), arrowStroke = 0xFF0B1E3A.toInt(),
+        accent = 0xFF5FB8FF.toInt(),
+        hud = HudStyle(
+            card = 0xE605080F.toInt(), cardStroke = 0x995FB8FF.toInt(), strokeDp = 1f,
+            text = 0xFFE6F1FF.toInt(), hint = 0x99A9CBEF.toInt(), radiusDp = 14f, serif = false,
+            letterSpacing = 0.1f,
+        ),
+        overlay = Overlay.STARS, compass = Compass.BAR, iconFrame = IconFrame.ORBIT,
+        iconFill = 0xF0070D1A.toInt(), iconGlyph = 0xFFDCEEFF.toInt(), iconOutline = 0xFF5FB8FF.toInt(),
+    ),
+    SAMURAI(
+        label = "Samurai (ink on rice paper)", asset = "styles/samurai.json",
+        routeColor = "#c4242b", routeCasing = "#fbf6ea",
+        arrowFill = 0xFF1D1A17.toInt(), arrowStroke = 0xFFFBF6EA.toInt(),
+        accent = 0xFFB81F27.toInt(),
+        hud = HudStyle(
+            card = 0xF2F7F1E4.toInt(), cardStroke = 0xFF1D1A17.toInt(), strokeDp = 1.5f,
+            text = 0xFF1D1A17.toInt(), hint = 0x991D1A17.toInt(), radiusDp = 2f, serif = true,
+        ),
+        overlay = Overlay.RICE_PAPER, compass = Compass.ROSE, iconFrame = IconFrame.SEAL,
+        iconFill = 0xFFB81F27.toInt(), iconGlyph = 0xFFFBF6EA.toInt(), iconOutline = 0xFFFBF6EA.toInt(),
     );
 
     /** Title on the arrival card. */
@@ -133,6 +158,8 @@ enum class MapTheme(
         NEON -> "Run complete"
         WASTELAND -> "Made it in one piece"
         TACTICAL -> "Objective reached"
+        SPACE -> "Docking complete"
+        SAMURAI -> "The path is complete"
     }
 
     companion object {

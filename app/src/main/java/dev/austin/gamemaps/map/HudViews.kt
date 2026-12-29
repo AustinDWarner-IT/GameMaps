@@ -30,6 +30,8 @@ private fun signColors(t: MapTheme): Pair<Int, Int> = when (t) {
     MapTheme.NEON -> 0xFF0A0B1F.toInt() to 0xFF3EF2FF.toInt()
     MapTheme.WASTELAND -> 0xFFE3C48A.toInt() to 0xFF231A12.toInt()
     MapTheme.TACTICAL -> 0xFF070D09.toInt() to 0xFF8FF0A0.toInt()
+    MapTheme.SPACE -> 0xFF070D1A.toInt() to 0xFF8FD0FF.toInt()
+    MapTheme.SAMURAI -> 0xFFFBF6EA.toInt() to 0xFF1D1A17.toInt()
 }
 
 private fun faceFor(t: MapTheme, style: Int = Typeface.BOLD) =
@@ -108,7 +110,7 @@ class SpeedView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
             val r = 26 * dp; val cx = left + r
             p.style = Paint.Style.FILL; p.color = bg; c.drawCircle(cx, cy, r, p)
             p.style = Paint.Style.STROKE; p.strokeWidth = 5 * dp
-            p.color = if (theme == MapTheme.CITY || theme == MapTheme.FRONTIER || theme == MapTheme.WASTELAND)
+            p.color = if (theme == MapTheme.CITY || theme == MapTheme.FRONTIER || theme == MapTheme.WASTELAND || theme == MapTheme.SAMURAI)
                 0xFFD32F2F.toInt() else ink
             c.drawCircle(cx, cy, r - 2.5f * dp, p)
             p.style = Paint.Style.FILL; p.color = ink; p.textSize = 20 * dp

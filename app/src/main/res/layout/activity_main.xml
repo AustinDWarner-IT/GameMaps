@@ -361,5 +361,19 @@
             android:layout_marginTop="8dp"
             android:gravity="center"
             android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/arrival_replay"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:minHeight="48dp"
+            android:gravity="center"
+            android:paddingStart="22dp"
+            android:paddingEnd="22dp"
+            android:text="▶  Watch the drive"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 </FrameLayout>

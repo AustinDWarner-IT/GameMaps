@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Neon / Wasteland / Tactical map styles from the City style (gta.json).
+"""Generate the Neon / Wasteland / Tactical / Space / Samurai map styles from the City style (gta.json).
 
 Run from the repo root:  python3 tools/make_theme_styles.py
 Each theme only changes colors, fonts and adds a few decorative layers; sources and
@@ -10,7 +10,7 @@ import json
 import os
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "assets", "styles")
-BASE = json.load(open(os.path.join(ROOT, "gta.json")))
+BASE = json.load(open(os.path.join(ROOT, "gta.json"), encoding="utf-8"))
 
 
 def layer(style, lid):
@@ -60,6 +60,16 @@ def water_edge(color, opacity, width=1.2):
             "id": "water-edge", "type": "line", "source": "omt", "source-layer": "water",
             "paint": {"line-color": color, "line-width": width, "line-opacity": opacity},
         })
+    return make
+
+
+def widths(mult, *ids):
+    """Thinner or heavier roads (run before glow/casing, which copy these widths)."""
+    def make(style):
+        for lid in ids:
+            p = layer(style, lid)["paint"]
+            w = p["line-width"]
+            p["line-width"] = w[:3] + [round(v * mult, 2) if i % 2 else v for i, v in enumerate(w[3:])]
     return make
 
 
@@ -124,9 +134,35 @@ THEMES = {
         [glow("road-motorway", "road-motorway-glow", "#8ff0a0", 2.4, 5, 0.25),
          water_edge("#2f8f6a", 0.6)],
     ),
+    # Starship nav console: deep black, thin blue lines that glow; the course is orange (set in code).
+    "space.json": build(
+        "Space",
+        dict(bg="#04060c", land="#070d17", park="#0a1420", water="#0a1a33", waterway="#10294d",
+             building="#0c1c34", building_edge="rgba(95,184,255,0.4)",
+             minor="#24466e", major="#3b86c9", motorway="#8fd0ff"),
+        dict(color="#dceeff", halo="#04060c", spacing=0.14),
+        dict(color="#ffb066", halo="#04060c", spacing=0.24),
+        [widths(0.6, "road-minor", "road-major", "road-motorway"),
+         glow("road-major", "road-major-glow", "#2f7fd0", 3.0, 6, 0.28),
+         glow("road-motorway", "road-motorway-glow", "#5fb8ff", 3.0, 8, 0.38),
+         water_edge("#2f7fd0", 0.7, 1.0)],
+    ),
+    # Ink on rice paper: black brush-stroke roads that bleed a little, grey-wash water, blossom-pink parks.
+    # Road names are paper-colored so they read on top of the black strokes.
+    "samurai.json": build(
+        "Samurai",
+        dict(bg="#f4eee0", land="#e6e2cc", park="#f3cfd3", water="#bcc8ca", waterway="#8d9c9f",
+             building="#e5dac5", building_edge="#b3a68f",
+             minor="#a0978a", major="#4b443c", motorway="#1d1a17"),
+        dict(color="#fbf6ea", halo="#1d1a17", spacing=0.06),
+        dict(color="#1d1a17", halo="#f4eee0", spacing=0.16),
+        [glow("road-major", "road-major-bleed", "#1d1a17", 1.7, 3, 0.22),
+         glow("road-motorway", "road-motorway-bleed", "#1d1a17", 1.6, 4, 0.3),
+         water_edge("#5f6d70", 0.75, 1.6)],
+    ),
 }
 
 for fname, style in THEMES.items():
-    with open(os.path.join(ROOT, fname), "w") as f:
+    with open(os.path.join(ROOT, fname), "w", encoding="utf-8") as f:
         json.dump(style, f, indent=2)
     print("wrote", fname, len(style["layers"]), "layers")

@@ -80,11 +80,19 @@ class SettingsActivity : ThemedScreen() {
         toggle(m, "Show traffic$noKey", Settings.traffic); divider(m)
         toggle(m, "Traffic lights & stop signs", Settings.signals, "Along your route, and \"at the light\" in turn directions"); divider(m)
         toggle(m, "License plate cameras", Settings.cameras, "Flock and other mapped cameras on your route, and how many. No warnings"); divider(m)
+        toggle(m, "Weather on your route", Settings.routeWeather, "Rain, snow, ice, storms and fog where you'll be when you get there"); divider(m)
         toggle(m, "3D driving view", Settings.drivingView, "Tilts and zooms in on your arrow while navigating"); divider(m)
         toggle(m, "Eye-level view at turns", Settings.turnView, "Swoops down with 3D buildings coming up on a turn or exit"); divider(m)
         toggle(m, "North up", Settings.northUp, "Off = map turns with you"); divider(m)
-        toggle(m, "Live weather", Settings.liveWeather, "Nordic: real clouds, rain and snow where you are"); divider(m)
+        toggle(m, "Live weather", Settings.liveWeather, "Nordic: real clouds, rain and snow drawn over the map where you are"); divider(m)
         toggle(m, "Auto-zoom with speed", Settings.autoZoom)
+
+        val saved = dev.austin.gamemaps.offline.OfflineMaps.areas.value
+        divider(m)
+        row(m, "Offline maps", if (saved.isEmpty()) "Save an area so the map works with no signal"
+            else saved.joinToString("  ·  ") { it.name }, icon = "⬇") {
+            startActivity(Intent(this, dev.austin.gamemaps.ui.OfflineActivity::class.java))
+        }
 
         header("Car screen")
         val c = card()
@@ -93,7 +101,8 @@ class SettingsActivity : ThemedScreen() {
 
         header("Phone")
         val ph = card()
-        toggle(ph, "Keep screen on while navigating", Settings.keepScreenOn)
+        toggle(ph, "Keep screen on while navigating", Settings.keepScreenOn); divider(ph)
+        toggle(ph, "Trip replay when you arrive", Settings.tripReplay, "Plays your drive back on the map. Past drives: Menu › Ride")
 
         header("About")
         val a = card()

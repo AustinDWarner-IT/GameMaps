@@ -91,6 +91,7 @@ object MapStyler {
     private const val SIGNAL_SRC = "signal-src"
     private const val CAMERA_SRC = "camera-src"
     private const val INCIDENT_SRC = "incident-src"
+    private const val WEATHER_SRC = "route-weather-src"
     /** Layer with construction / closure / crash markers (tap one for its details). */
     const val INCIDENT_LAYER = "incidents"
 
@@ -114,6 +115,7 @@ object MapStyler {
             style.addImage(dev.austin.gamemaps.nav.SignalKind.LIGHT.icon, ThemeArt.trafficLight(density))
             style.addImage(dev.austin.gamemaps.nav.SignalKind.STOP.icon, ThemeArt.stopSign(density))
             dev.austin.gamemaps.nav.IncidentKind.entries.forEach { style.addImage(it.icon, ThemeArt.incident(theme, it, density)) }
+            dev.austin.gamemaps.weather.WeatherKind.entries.forEach { style.addImage(it.icon, ThemeArt.weather(theme, it, density)) }
             ThemeArt.poiIcons(theme, density).forEach { (name, bmp) -> style.addImage(name, bmp) }
             addPois(style)
             addBuildings3d(style)
@@ -201,6 +203,16 @@ object MapStyler {
                     ),
                 ).apply { minZoom = 14.5f }
             )
+            // Bad weather ahead, at the spots you'll meet it.
+            style.addSource(GeoJsonSource(WEATHER_SRC))
+            style.addLayer(
+                SymbolLayer("route-weather", WEATHER_SRC).withProperties(
+                    iconImage(get("icon")), iconAllowOverlap(true), iconIgnorePlacement(true),
+                    org.maplibre.android.style.layers.PropertyFactory.iconSize(
+                        interpolate(linear(), zoom(), stop(6, 0.7f), stop(15, 0.9f), stop(17, 1f))
+                    ),
+                )
+            )
             // Road incidents on the route: above the line, under the arrow. They shrink away when far off.
             style.addSource(GeoJsonSource(INCIDENT_SRC))
             style.addLayer(
@@ -238,7 +250,7 @@ object MapStyler {
      */
     private fun addBuildings3d(style: Style) {
         val flat = style.getLayerAs<org.maplibre.android.style.layers.FillLayer>("building") ?: return
-        val base = runCatching { android.graphics.Color.parseColor(flat.fillColor.value) }.getOrDefault(0xFF808080.toInt())
+        val base = runCatching { flat.fillColorAsInt }.getOrDefault(0xFF808080.toInt())
         val lift = { ch: Int -> ch + ((255 - ch) * 0.18).toInt() }
         val color = android.graphics.Color.rgb(
             lift(android.graphics.Color.red(base)), lift(android.graphics.Color.green(base)), lift(android.graphics.Color.blue(base)),
@@ -452,6 +464,14 @@ object MapStyler {
         val src = style.getSourceAs<GeoJsonSource>(SIGNAL_SRC) ?: return
         src.setGeoJson(FeatureCollection.fromFeatures(list.map { s ->
             Feature.fromGeometry(s.point).apply { addStringProperty("icon", s.kind.icon) }
+        }))
+    }
+
+    /** Draw the bad weather along the route (clear spots aren't drawn; an empty list clears them). */
+    fun updateWeather(style: Style, list: List<dev.austin.gamemaps.weather.WeatherAt>) {
+        val src = style.getSourceAs<GeoJsonSource>(WEATHER_SRC) ?: return
+        src.setGeoJson(FeatureCollection.fromFeatures(list.mapNotNull { w ->
+            w.kind?.let { k -> Feature.fromGeometry(w.point).apply { addStringProperty("icon", k.icon) } }
         }))
     }
 

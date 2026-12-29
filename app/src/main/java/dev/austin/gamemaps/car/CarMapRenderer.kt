@@ -175,6 +175,7 @@ class CarMapRenderer(
             sc.launch { NavState.incidents.collect { list -> style?.let { MapStyler.updateIncidents(it, list) } } }
             sc.launch { NavState.signals.collect { list -> style?.let { MapStyler.updateSignals(it, list) } } }
             sc.launch { NavState.cameras.collect { list -> style?.let { MapStyler.updateCameras(it, list) } } }
+            sc.launch { NavState.weather.collect { list -> style?.let { MapStyler.updateWeather(it, list) } } }
             sc.launch {
                 NavState.timeLeft.combine(Settings.metric.flow) { t, _ -> t }.collect { t ->
                     carTime?.apply { update(t); visibility = if (t != null) View.VISIBLE else View.GONE }
@@ -281,6 +282,7 @@ class CarMapRenderer(
             MapStyler.updateIncidents(s, NavState.incidents.value)
             MapStyler.updateSignals(s, NavState.signals.value)
             MapStyler.updateCameras(s, NavState.cameras.value)
+            MapStyler.updateWeather(s, NavState.weather.value)
             MapStyler.updateNearby(s, CarHighlights.places.value, CarHighlights.selected.value)
         }
     }

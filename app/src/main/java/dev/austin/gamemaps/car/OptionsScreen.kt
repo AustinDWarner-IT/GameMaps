@@ -25,6 +25,7 @@ class OptionsScreen(carContext: CarContext) : Screen(carContext) {
         "Show traffic" to Settings.traffic,
         "Traffic lights & stop signs" to Settings.signals,
         "License plate cameras" to Settings.cameras,
+        "Weather on your route" to Settings.routeWeather,
         "North up" to Settings.northUp,
         "Compare routes first" to Settings.routePreview,
         "Avoid tolls" to Settings.avoidTolls,

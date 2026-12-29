@@ -2,6 +2,10 @@ package dev.austin.gamemaps.nav
 
 import android.location.Location
 import dev.austin.gamemaps.settings.Settings
+import dev.austin.gamemaps.weather.RouteWeather
+import dev.austin.gamemaps.weather.Weather
+import dev.austin.gamemaps.weather.WeatherAt
+import dev.austin.gamemaps.weather.WeatherKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,6 +136,25 @@ object NavState {
     private var cameraJobRoute: Route? = null
     private var camerasComplete = false
 
+    // Weather where you'll be when you get there.
+    /** The spot just passed and everything ahead. */
+    private var tripWeather: List<WeatherAt> = emptyList()
+    private val _weatherAhead = MutableStateFlow<List<WeatherAt>>(emptyList())
+    /** Forecast to draw: along the route choice you're looking at, or still ahead on the drive. */
+    val weather: StateFlow<List<WeatherAt>> = _preview.combine(_weatherAhead) { p, t ->
+        if (p != null) RouteWeather.toDraw(p.weather[p.selected].orEmpty(), 0.0) else t
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    private var weatherJob: Job? = null
+    /** The route [tripWeather] was measured on. */
+    private var weatherRoute: Route? = null
+    private var weatherAtMs = 0L
+    private var weatherRetryAt = 0L
+    /** Kinds already spoken this trip. */
+    private val announcedWeather = HashSet<WeatherKind>()
+
+    /** Where this trip went and how fast, for the replay. */
+    private var trail = TripTrail()
+
     /** One-off messages like "Faster route found". */
     private val _alerts = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val alerts: SharedFlow<String> = _alerts
@@ -148,7 +171,7 @@ object NavState {
     private class Ended(
         val route: Route, val destination: Point, val name: String?, val stops: List<Place>, val walking: Boolean,
         val tripStartMs: Long, val tripMeters: Double, val tripTop: Double, val at: Long,
-        val cameraTrip: CameraTrip,
+        val cameraTrip: CameraTrip, val trail: TripTrail,
     )
     private var ended: Ended? = null
     private const val UNDO_MS = 20_000L
@@ -245,6 +268,7 @@ object NavState {
             }
             tripLast = loc
             if (loc.hasSpeed()) tripTop = maxOf(tripTop, loc.speed.toDouble())
+            if (loc.accuracy < 40 && !walking) trail.add(sn.lat, sn.lon, sp.toDouble())
         }
         val r = _route.value
         if (r != null) track(loc, r) else lookupSpeedLimit(loc)
@@ -299,6 +323,7 @@ object NavState {
         if (routes.isEmpty()) error("No route to ${place.name}")
         _preview.value = RoutePreview(place, routes)
         loadPreviewCameras(place, routes)
+        loadPreviewWeather()
     }
 
     /** Same, for a typed address. */
@@ -310,7 +335,10 @@ object NavState {
 
     fun selectPreview(index: Int) {
         val p = _preview.value ?: return
-        if (index in p.routes.indices && index != p.selected) _preview.value = p.copy(selected = index)
+        if (index in p.routes.indices && index != p.selected) {
+            _preview.value = p.copy(selected = index)
+            loadPreviewWeather()
+        }
     }
 
     /** Drive the selected choice. Returns the destination's name. */
@@ -356,6 +384,8 @@ object NavState {
         announcedTraffic.clear()
         announcedIncidents.clear()
         clearCameras(); cameraTrip = CameraTrip()
+        clearWeather(); announcedWeather.clear()
+        trail = TripTrail()
         setRoute(r)
         _tripStarted.tryEmit(r)
     }
@@ -425,7 +455,7 @@ object NavState {
         val r = _route.value; val d = destination
         ended = if (r != null && d != null && !arrivedFired) Ended(
             r, d, destinationName, _stops.value, walking, tripStartMs, tripMeters, tripTop, System.currentTimeMillis(),
-            cameraTrip,
+            cameraTrip, trail,
         ) else null
         walking = false
         refreshJob?.cancel(); refreshJob = null
@@ -442,6 +472,7 @@ object NavState {
         _incidents.value = emptyList(); incidentsLoaded = false; rawIncidents = emptyList()
         clearSignals()
         clearCameras()
+        clearWeather()
         _timeLeft.value = null
         limitLookupAt = null
         _route.value = null
@@ -459,7 +490,7 @@ object NavState {
         destination = e.destination; destinationName = e.name; walking = e.walking
         _stops.value = e.stops
         tripStartMs = e.tripStartMs; tripMeters = e.tripMeters; tripTop = e.tripTop
-        cameraTrip = e.cameraTrip
+        cameraTrip = e.cameraTrip; trail = e.trail
         tripLast = _location.value; arrivedFired = false
         setRoute(e.route)
         return true
@@ -551,6 +582,76 @@ object NavState {
         val known = knownSignals.values.toList()
         val placed = withContext(Dispatchers.Default) { Signals.along(known, r.points, r.cumulativeM) }
         if (_route.value === r) _signals.value = placed.filter { it.atM > routeAtM - 5.0 }
+    }
+
+    private fun clearWeather() {
+        weatherJob?.cancel(); weatherJob = null
+        weatherRoute = null; weatherAtMs = 0L; weatherRetryAt = 0L
+        showWeather(emptyList())
+    }
+
+    private fun showWeather(list: List<WeatherAt>) {
+        tripWeather = RouteWeather.remaining(list, routeAtM)
+        val ahead = RouteWeather.toDraw(tripWeather, routeAtM)
+        if (ahead != _weatherAhead.value) _weatherAhead.value = ahead
+    }
+
+    /** Forecast for the route choice you're looking at (each one is asked for once). */
+    private fun loadPreviewWeather() {
+        val p = _preview.value ?: return
+        if (!Settings.routeWeather.value || p.selected in p.weather) return
+        val i = p.selected; val r = p.route
+        scope.launch {
+            try {
+                val list = Weather.along(RouteWeather.samples(r.points, r.cumulativeM, r.durationS, 0.0, System.currentTimeMillis()))
+                _preview.value?.let { if (it.place === p.place && it.routes === p.routes) _preview.value = it.copy(weather = it.weather + (i to list)) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // no signal: the drive itself tries again
+            }
+        }
+    }
+
+    /**
+     * Keeps the forecast for the rest of the drive: looked up at the start, again every 15 minutes
+     * (arrival times drift), and after a reroute once the last one is a few minutes old.
+     */
+    private fun trackWeather(r: Route) {
+        if (!Settings.routeWeather.value || walking) { if (weatherRoute != null) clearWeather(); return }
+        if (weatherRoute === r) showWeather(tripWeather)
+        val now = System.currentTimeMillis()
+        val age = now - weatherAtMs
+        val fetch = now >= weatherRetryAt && (age > 15 * 60_000L || (weatherRoute !== r && age > 4 * 60_000L))
+        if (weatherRoute !== r) {
+            weatherRoute = r
+            weatherJob?.cancel()
+            showWeather(RouteWeather.replace(tripWeather, r.points, r.cumulativeM))
+        } else if (weatherJob?.isActive == true) return
+        if (!fetch) return
+        val leftS = ((arrivalEpochMs - now) / 1000.0).coerceAtLeast(60.0)
+        val total = r.cumulativeM.last()
+        // Scale so the time left matches the live arrival time, traffic included.
+        val wholeS = leftS * total / (total - routeAtM).coerceAtLeast(1.0)
+        val samples = RouteWeather.samples(r.points, r.cumulativeM, wholeS, routeAtM, now)
+        if (samples.isEmpty()) return
+        weatherJob = scope.launch {
+            val list = try { Weather.along(samples) } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                weatherRetryAt = System.currentTimeMillis() + 60_000
+                return@launch
+            }
+            if (_route.value !== r) return@launch
+            weatherAtMs = System.currentTimeMillis()
+            showWeather(list)
+            // Not over the first turn instruction.
+            delay((tripStartMs + 9_000 - System.currentTimeMillis()).coerceAtLeast(0))
+            val kind = list.firstOrNull { it.kind != null }?.kind ?: return@launch
+            if (_route.value === r && announcedWeather.add(kind)) {
+                RouteWeather.spoken(list, System.currentTimeMillis())?.let { _alerts.tryEmit(it) }
+            }
+        }
     }
 
     private fun clearCameras() {
@@ -733,9 +834,11 @@ object NavState {
                 clear(); ended = null
                 return
             }
-            val trip = TripSummary(destinationName, System.currentTimeMillis() - tripStartMs, tripMeters, tripTop,
-                cameraCount()?.takeIf { it.complete }?.passed)
+            val now = System.currentTimeMillis()
+            val trip = TripSummary(destinationName, now - tripStartMs, tripMeters, tripTop,
+                cameraCount()?.takeIf { it.complete }?.passed, endedAt = now)
             Stats.record(trip)
+            Replays.save(trail.finish(trip, now))
             Parking.save(here, auto = true)
             _arrived.tryEmit(trip)
             // Show "Arrived" briefly, then drop the route, trail and guidance: back to free drive.
@@ -831,6 +934,7 @@ object NavState {
         trackIncidents(routeAtM)
         trackSignals(r)
         trackCameras(here, r)
+        trackWeather(r)
         updateTimeLeft(r)
 
         val lookahead = if ((_location.value?.speed ?: 0f) > 20f) 3200.0 else 1600.0
@@ -897,6 +1001,7 @@ object NavState {
             stops = _stops.value,
             progress = if (total > 0) (1 - remaining / total).toFloat().coerceIn(0f, 1f) else 0f,
             cameras = cameraCount(),
+            weather = RouteWeather.headline(tripWeather, now, Settings.metric.value),
         )
     }
 

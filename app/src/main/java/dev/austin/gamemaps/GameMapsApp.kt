@@ -14,10 +14,12 @@ class GameMapsApp : Application() {
     override fun onCreate() {
         super.onCreate()
         MapLibre.getInstance(this)
+        dev.austin.gamemaps.offline.OfflineMaps.init(this)
         Settings.init(this)
         dev.austin.gamemaps.nav.Favorites.init(this)
         dev.austin.gamemaps.nav.Places.init(this)
         dev.austin.gamemaps.nav.Stats.init(this)
+        dev.austin.gamemaps.nav.Replays.init(this)
         dev.austin.gamemaps.nav.Parking.init(this)
         dev.austin.gamemaps.nav.Commute.init(this)
         Voice.init(this)

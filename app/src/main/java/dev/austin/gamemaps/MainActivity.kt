@@ -253,6 +253,7 @@ class MainActivity : ComponentActivity() {
                 }
                 launch { NavState.signals.collect { list -> style?.let { MapStyler.updateSignals(it, list) } } }
                 launch { NavState.cameras.collect { list -> style?.let { MapStyler.updateCameras(it, list) } } }
+                launch { NavState.weather.collect { list -> style?.let { MapStyler.updateWeather(it, list) } } }
                 launch {
                     // Stop reached/added: refresh markers (route may be unchanged).
                     NavState.stops.collect { style?.let { s -> MapStyler.updateRoute(s, NavState.route.value) } }
@@ -387,12 +388,14 @@ class MainActivity : ComponentActivity() {
         findViewById<View>(R.id.arrival).setOnClickListener { dismissArrival() }
 
         handleExternal(intent)
+        replayFromIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleExternal(intent)
+        replayFromIntent(intent)
     }
 
     /** An address/place handed over by another app (Contacts, Messages, a share, a geo: link). */
@@ -450,7 +453,76 @@ class MainActivity : ComponentActivity() {
 
     // --- Arrival card ---
 
-    private val dismissArrivalRunnable = Runnable { dismissArrival() }
+    private val dismissArrivalRunnable = Runnable {
+        dismissArrival()
+        // Parked, phone showing the map and nothing else going on: play the drive back.
+        val drive = dev.austin.gamemaps.nav.Replays.latest
+        if (Settings.tripReplay.value && drive != null && System.currentTimeMillis() - drive.endedAt < 30_000 &&
+            following && !panelOpen && !NavState.moving.value && companion.visibility != View.VISIBLE &&
+            NavState.route.value == null && NavState.preview.value == null &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) startReplay(drive)
+    }
+
+    // --- Trip replay ---
+
+    private var replay: dev.austin.gamemaps.map.ReplayPlayer? = null
+    private var openingReplay = false
+
+    /** Pull back over a finished drive and play it: the line draws out colored by speed, top speed marked. */
+    private fun startReplay(r: dev.austin.gamemaps.nav.Replay) {
+        val s = style; val m = map
+        if (s == null || m == null || !s.isFullyLoaded || NavState.route.value != null || NavState.preview.value != null) {
+            banner(if (NavState.route.value != null) "End the route to watch a drive" else "The map is still loading")
+            return
+        }
+        endReplay(follow = false)
+        val unit = if (Settings.metric.value) "km/h" else "mph"
+        val top = r.top?.let { "${dev.austin.gamemaps.nav.displaySpeed(it.speedMs)} $unit" }
+        val player = dev.austin.gamemaps.map.ReplayPlayer(s, r, MapTheme.current, top)
+        replay = player
+        companionDismissed = true; showCompanion(false)
+        driver?.hold(0)
+        following = false
+        HudAnim.setShown(findViewById(R.id.recenter), false, dy = 12f) // the panel's X brings you back
+        mapView.removeCallbacks(autoRecenter)
+        val mins = (r.durationMs / 60_000).toInt().coerceAtLeast(1)
+        openingReplay = true
+        panelOrigin = null
+        showPanel(listOfNotNull(
+            Item.Header((r.destination?.let { "THE DRIVE TO $it" } ?: "YOUR DRIVE").uppercase(), onClose = { endReplay() }),
+            Item.Hint(listOfNotNull(
+                if (mins < 60) "$mins min" else "${mins / 60} h ${mins % 60} min",
+                formatDistance(r.distanceM), top?.let { "top $it" },
+            ).joinToString("  ·  ") + "\nBlue is slow, red is your fastest"),
+            Item.Action("↻  PLAY AGAIN") { player.play {} },
+        ))
+        openingReplay = false
+        findViewById<View>(R.id.bottom_controls).post {
+            if (replay !== player) return@post
+            frame(r.points.map { it.point })
+            player.play {}
+        }
+    }
+
+    private fun endReplay(follow: Boolean = true) {
+        val p = replay ?: return
+        replay = null
+        runCatching { p.stop() }
+        if (follow) { closePanel(); if (NavState.preview.value == null) setFollowing(true) }
+    }
+
+    /** Opened from Menu › Ride: play the drive that was tapped, once the map is up. */
+    private fun replayFromIntent(intent: Intent?) {
+        val at = intent?.getLongExtra(EXTRA_REPLAY, 0L)?.takeIf { it != 0L } ?: return
+        intent.removeExtra(EXTRA_REPLAY)
+        lifecycleScope.launch {
+            val r = dev.austin.gamemaps.nav.Replays.load(at)
+            var waited = 0
+            while (style?.isFullyLoaded != true && waited < 10_000) { kotlinx.coroutines.delay(100); waited += 100 }
+            if (r == null) banner("That drive wasn't saved") else startReplay(r)
+        }
+    }
 
     private fun showArrival(trip: dev.austin.gamemaps.nav.TripSummary) {
         val theme = MapTheme.current
@@ -496,6 +568,13 @@ class MainActivity : ComponentActivity() {
             typeface = plain; setTextColor(h.hint)
         }
 
+        findViewById<TextView>(R.id.arrival_replay).apply {
+            val drive = dev.austin.gamemaps.nav.Replays.latest?.takeIf { it.endedAt == trip.endedAt }
+            visibility = if (drive == null) View.GONE else View.VISIBLE
+            typeface = face; setTextColor(theme.accent)
+            background = GradientDrawable().apply { cornerRadius = 24 * dp; setStroke((1.5f * dp).toInt(), theme.accent) }
+            setOnClickListener { dismissArrival(); drive?.let { r -> startReplay(r) } }
+        }
         // Entrance: band fades in, title punches in, the accent line sweeps open, stats follow.
         card.animate().cancel()
         card.alpha = 0f; card.visibility = View.VISIBLE
@@ -507,7 +586,7 @@ class MainActivity : ComponentActivity() {
         line.scaleX = 0f
         line.animate().scaleX(1f).setStartDelay(380).setDuration(480)
             .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
-        listOf(R.id.arrival_name, R.id.arrival_stats, R.id.arrival_total).forEachIndexed { i, id ->
+        listOf(R.id.arrival_name, R.id.arrival_stats, R.id.arrival_total, R.id.arrival_replay).forEachIndexed { i, id ->
             val v = findViewById<View>(id)
             v.alpha = 0f; v.translationY = 12 * dp
             v.animate().alpha(1f).translationY(0f).setStartDelay(560L + i * 140).setDuration(360).start()
@@ -535,6 +614,7 @@ class MainActivity : ComponentActivity() {
     private fun setFollowing(on: Boolean) {
         if (following == on) return
         following = on
+        if (on) endReplay()
         HudAnim.setShown(findViewById(R.id.recenter), !on, dy = 12f)
         if (on) map?.let { MapStyler.resetCamera(it) }
     }
@@ -543,6 +623,7 @@ class MainActivity : ComponentActivity() {
         val m = map ?: return
         val theme = MapTheme.current
         loadedTheme = theme
+        endReplay()
         applyHud(theme)
         style = null
         // Fade a solid curtain over the map while the new theme loads, then lift it.
@@ -568,6 +649,7 @@ class MainActivity : ComponentActivity() {
             MapStyler.updateIncidents(s, NavState.incidents.value)
             MapStyler.updateSignals(s, NavState.signals.value)
             MapStyler.updateCameras(s, NavState.cameras.value)
+            MapStyler.updateWeather(s, NavState.weather.value)
         }
     }
 
@@ -577,6 +659,10 @@ class MainActivity : ComponentActivity() {
         val dp = resources.displayMetrics.density
         fun withAlpha(c: Int, a: Int) = (c and 0x00FFFFFF) or (a shl 24)
         val base = h.card
+
+        // Dark clock and battery over the paper themes, light ones over the rest.
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars =
+            android.graphics.Color.luminance(base or 0xFF000000.toInt()) > 0.5f
 
         findViewById<View>(R.id.top_scrim).background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
@@ -999,6 +1085,8 @@ class MainActivity : ComponentActivity() {
             items += Item.RouteChoice(r, i == p.selected, note, p.cameras?.getOrNull(i)?.size) { NavState.selectPreview(i) }
         }
         if (p.routes.size == 1) items += Item.Hint("Only one sensible way there")
+        dev.austin.gamemaps.weather.RouteWeather.headline(p.weather[p.selected].orEmpty(), System.currentTimeMillis(), Settings.metric.value)
+            ?.let { items += Item.Hint(it) }
         items += Item.Action("▶  START") { startPreview() }
         if (animate) panelOrigin = null
         showPanel(items, animate)
@@ -1015,10 +1103,15 @@ class MainActivity : ComponentActivity() {
 
     /** Zoom out to show every choice in the part of the map the panel doesn't cover. */
     private fun frameRoutes(p: dev.austin.gamemaps.nav.RoutePreview) {
-        val m = map ?: return
-        if (NavState.preview.value?.place !== p.place) return
+        if (map == null || NavState.preview.value?.place !== p.place) return
         following = false
         HudAnim.setShown(findViewById(R.id.recenter), true, dy = 12f)
+        frame(p.routes.flatMap { it.points } + listOfNotNull(here()))
+    }
+
+    /** Fit [points] into the part of the map the bottom controls don't cover. */
+    private fun frame(points: List<Point>) {
+        val m = map ?: return
         val dp = resources.displayMetrics.density
         val controls = findViewById<View>(R.id.bottom_controls)
         val loc = IntArray(2).also { controls.getLocationInWindow(it) }
@@ -1028,7 +1121,7 @@ class MainActivity : ComponentActivity() {
         val left = if (side) (loc[0] - mapLoc[0] + controls.width + edge) else edge
         val bottom = if (side) edge else (mapView.height - (loc[1] - mapLoc[1]) + edge).coerceAtLeast(edge)
         val top = (findViewById<View>(R.id.top_hud).bottom + edge).coerceAtMost(mapView.height / 3)
-        MapStyler.showOverview(m, p.routes.flatMap { it.points } + listOfNotNull(here()),
+        MapStyler.showOverview(m, points,
             intArrayOf(left, top, edge, bottom.coerceAtMost(mapView.height * 2 / 3)))
     }
 
@@ -1041,6 +1134,7 @@ class MainActivity : ComponentActivity() {
 
     /** Draws the panel rows; an empty list hides it and brings the buttons back. */
     private fun showPanel(items: List<Item>, animate: Boolean = true) {
+        if (!openingReplay) endReplay(follow = false) // something else took the panel
         val panel = findViewById<LinearLayout>(R.id.suggestions)
         val buttons = findViewById<View>(R.id.button_row)
         parkedOpen = false
@@ -1351,6 +1445,8 @@ class MainActivity : ComponentActivity() {
             else add(M("🅿", "Save parking spot", "Remember where the car is") { parkHere() })
             add(M("⌂", "Saved places", "Home, work, favorites") {
                 openFrom(it, dev.austin.gamemaps.ui.PlacesActivity::class.java) })
+            add(M("⬇", "Offline maps", "The map with no signal") {
+                openFrom(it, dev.austin.gamemaps.ui.OfflineActivity::class.java) })
             add(M("⚙", "Options", "Themes, voice, units, route") {
                 openFrom(it, SettingsActivity::class.java) })
         }
@@ -1729,5 +1825,10 @@ class MainActivity : ComponentActivity() {
         mapView.onDestroy()
         stopLocation()
         super.onDestroy()
+    }
+
+    companion object {
+        /** When the drive to play back ended (see nav/Replays). */
+        const val EXTRA_REPLAY = "replay"
     }
 }

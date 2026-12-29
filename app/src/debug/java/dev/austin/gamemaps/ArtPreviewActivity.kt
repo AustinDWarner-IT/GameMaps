@@ -35,7 +35,11 @@ class ArtPreviewActivity : Activity() {
                 text = theme.label; setTextColor(Color.WHITE); textSize = 18f
                 setPadding(0, (16 * d).toInt(), 0, (6 * d).toInt())
             })
-            col.addView(markers); col.addView(pills)
+            val weather = LinearLayout(this)
+            dev.austin.gamemaps.weather.WeatherKind.entries.forEach {
+                weather.addView(ImageView(this).apply { setImageBitmap(ThemeArt.weather(theme, it, d * 0.8f)) })
+            }
+            col.addView(markers); col.addView(weather); col.addView(pills)
             val icons = ThemeArt.poiIcons(theme, d * 1.6f).values.toList() +
                 ThemeArt.destination(theme, d * 1.2f) + ThemeArt.playerArrow(theme, d * 1.8f)
             icons.chunked(5).forEach { rowIcons ->

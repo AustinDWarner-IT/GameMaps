@@ -15,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.austin.gamemaps.nav.Cameras
 import dev.austin.gamemaps.nav.NavState
+import dev.austin.gamemaps.nav.Replays
 import dev.austin.gamemaps.nav.Stats
 import dev.austin.gamemaps.nav.TripLive
 import dev.austin.gamemaps.nav.displaySpeed
@@ -35,13 +36,14 @@ class DashboardActivity : ThemedScreen() {
     private val live = HashMap<String, TextView>()
     private var eta: TextView? = null
     private var etaSub: TextView? = null
+    private var weather: TextView? = null
     private var progress: RouteProgressView? = null
     private var hadRoute = false
 
     private val unit get() = if (Settings.metric.value) "km/h" else "mph"
 
     override fun build() {
-        live.clear(); eta = null; etaSub = null; progress = null
+        live.clear(); eta = null; etaSub = null; weather = null; progress = null
         val t = NavState.liveTrip()
         hadRoute = t != null
         if (t != null) liveSection(t)
@@ -62,12 +64,25 @@ class DashboardActivity : ThemedScreen() {
         val fmt = SimpleDateFormat("EEE MMM d · h:mm a", Locale.US)
         hist.take(15).forEachIndexed { i, trip ->
             if (i > 0) divider(hc)
+            val replay = Replays.has(trip.endedAt)
             row(hc, trip.destination ?: "Trip",
                 "${fmt.format(Date(trip.endedAt))}\n${duration(trip.durationMs)}  ·  ${formatDistance(trip.distanceM)}  ·  " +
                     "avg ${displaySpeed(trip.avgSpeedMs)}  ·  top ${displaySpeed(trip.topSpeedMs)} $unit",
-                icon = "🏁")
+                trailing = if (!replay) null else TextView(this).apply {
+                    text = "▶"; textSize = 20f; setTextColor(accent); setPadding(px(10f), 0, px(6f), 0)
+                    contentDescription = "Watch the drive"
+                },
+                icon = "🏁", onClick = if (!replay) null else ({ watch(trip.endedAt) }))
         }
         if (hist.isNotEmpty()) pills(hc, pill("Clear history") { Stats.clear(); banner("History cleared"); render(false) })
+    }
+
+    /** Back to the map, playing that drive. */
+    private fun watch(endedAt: Long) {
+        startActivity(android.content.Intent(this, dev.austin.gamemaps.MainActivity::class.java)
+            .putExtra(dev.austin.gamemaps.MainActivity.EXTRA_REPLAY, endedAt)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        finish()
     }
 
     private fun liveSection(t: TripLive) {
@@ -86,6 +101,8 @@ class DashboardActivity : ThemedScreen() {
         col.addView(eta)
         etaSub = TextView(this).apply { textSize = 16f; typeface = bold; setTextColor(ink) }
         col.addView(etaSub)
+        weather = TextView(this).apply { textSize = 14f; setTextColor(muted); setPadding(0, px(4f), 0, 0) }
+        col.addView(weather)
         progress = RouteProgressView(this, accent, withAlpha(ink, 0x2A), ink).also {
             col.addView(it, LinearLayout.LayoutParams(-1, px(34f)).apply { topMargin = px(14f) })
         }
@@ -135,6 +152,7 @@ class DashboardActivity : ThemedScreen() {
     private fun update(t: TripLive, first: Boolean = false) {
         eta?.text = SimpleDateFormat("h:mm a", Locale.US).format(Date(t.arrivalEpochMs))
         etaSub?.text = "${duration((t.remainingS * 1000).toLong())} left  ·  ${formatDistance(t.remainingM)}"
+        weather?.apply { text = t.weather.orEmpty(); visibility = if (t.weather == null) View.GONE else View.VISIBLE }
         progress?.setProgress(t.progress, t.stops.size, animate = first)
         live["speed"]?.text = "${displaySpeed(t.speedMs)} $unit"
         live["average"]?.text = "${displaySpeed(t.avgSpeedMs)} $unit"

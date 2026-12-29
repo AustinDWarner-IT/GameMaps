@@ -63,6 +63,9 @@ class TripScreen(carContext: CarContext) : Screen(carContext) {
                     .build())
             }
         }
+        t?.weather?.let { w ->
+            items.addItem(Row.Builder().setTitle(w.substringBefore("  ·")).addText(w.substringAfter("·  ").replaceFirstChar { it.uppercase() }).build())
+        }
         if (t != null && Settings.cameras.value) {
             items.addItem(Row.Builder()
                 .setTitle("Plate cameras passed: ${Cameras.progress(t.cameras)}")

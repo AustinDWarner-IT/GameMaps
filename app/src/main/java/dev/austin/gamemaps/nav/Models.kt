@@ -32,6 +32,8 @@ data class TripLive(
     val progress: Float,
     /** License plate cameras (null while loading, or when turned off). */
     val cameras: CameraCount? = null,
+    /** "Heavy rain in 40 min  ·  61° when you arrive" (null while loading, or when turned off). */
+    val weather: String? = null,
 ) {
     val avgSpeedMs: Double get() = if (elapsedMs > 0) drivenM / (elapsedMs / 1000.0) else 0.0
 }
@@ -41,6 +43,8 @@ data class TripSummary(
     val destination: String?, val durationMs: Long, val distanceM: Double, val topSpeedMs: Double,
     /** License plate cameras passed (null when turned off or not loaded). */
     val cameras: Int? = null,
+    /** When it ended: also the name of its replay (0 = still driving). */
+    val endedAt: Long = 0,
 )
 
 /** Lane layout for route points [start, end] (TomTom only). */
@@ -114,6 +118,8 @@ data class RoutePreview(
     val place: Place, val routes: List<Route>, val selected: Int = 0,
     /** License plate cameras along each of [routes] (null until loaded, or when turned off). */
     val cameras: List<List<RouteCamera>>? = null,
+    /** Forecast along each of [routes] that's been looked at so far, by index. */
+    val weather: Map<Int, List<dev.austin.gamemaps.weather.WeatherAt>> = emptyMap(),
 ) {
     val route: Route get() = routes[selected]
 }

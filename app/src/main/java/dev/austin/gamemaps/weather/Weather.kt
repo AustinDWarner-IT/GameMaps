@@ -129,6 +129,11 @@ object Weather {
         }
     }
 
+    /** The forecast at each of [samples], for the time you'll be there. */
+    suspend fun along(samples: List<RouteWeather.Sample>): List<WeatherAt> = withContext(Dispatchers.IO) {
+        RouteWeather.parse(get(RouteWeather.url(samples, System.currentTimeMillis())), samples)
+    }
+
     /** Coordinates are rounded to ~1 km before they leave the phone. */
     private suspend fun fetch(lat: Double, lon: Double): Conditions = withContext(Dispatchers.IO) {
         val url = String.format(
@@ -137,21 +142,25 @@ object Weather {
                 "&current=temperature_2m,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,is_day",
             lat, lon,
         )
+        val cur = JSONObject(get(url)).getJSONObject("current")
+        Conditions(
+            tempC = cur.getDouble("temperature_2m"),
+            code = cur.getInt("weather_code"),
+            cloudPct = cur.getInt("cloud_cover"),
+            windKmh = cur.getDouble("wind_speed_10m"),
+            windFromDeg = cur.getDouble("wind_direction_10m"),
+            isDay = cur.getInt("is_day") == 1,
+        )
+    }
+
+    private fun get(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.setRequestProperty("User-Agent", USER_AGENT)
         conn.connectTimeout = 10_000
         conn.readTimeout = 15_000
         try {
             if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-            val cur = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).getJSONObject("current")
-            Conditions(
-                tempC = cur.getDouble("temperature_2m"),
-                code = cur.getInt("weather_code"),
-                cloudPct = cur.getInt("cloud_cover"),
-                windKmh = cur.getDouble("wind_speed_10m"),
-                windFromDeg = cur.getDouble("wind_direction_10m"),
-                isDay = cur.getInt("is_day") == 1,
-            )
+            return conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
         }

@@ -81,6 +81,9 @@ object Settings {
     /** Live clouds, rain and snow on themes that support it (Nordic). */
     val liveWeather = toggle("live_weather", true)
 
+    /** Rain, snow, ice, storms and fog where you'll be when you get there. */
+    val routeWeather = toggle("route_weather", true)
+
     // Starting a route
     /** Show the different ways there (and pick one) before driving. */
     val routePreview = toggle("route_preview", true)
@@ -94,6 +97,8 @@ object Settings {
     val commuteEvening = toggle("commute_evening", true)
 
     // Phone
+    /** After arriving, play the drive back on the phone's map. */
+    val tripReplay = toggle("trip_replay", true)
     val keepScreenOn = toggle("keep_screen_on", true)
 
     fun init(ctx: Context) {

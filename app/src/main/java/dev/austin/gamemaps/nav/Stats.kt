@@ -32,7 +32,7 @@ object Stats {
         }.getOrDefault(emptyList())
 
     fun record(t: TripSummary) {
-        val entry = JSONObject().put("t", System.currentTimeMillis()).put("d", t.destination ?: "")
+        val entry = JSONObject().put("t", t.endedAt).put("d", t.destination ?: "")
             .put("ms", t.durationMs).put("m", t.distanceM).put("top", t.topSpeedMs)
         val arr = JSONArray().put(entry)
         history.take(MAX_HISTORY - 1).forEach {
@@ -48,5 +48,9 @@ object Stats {
             .apply()
     }
 
-    fun clear() = prefs.edit().clear().apply()
+    /** Totals, history and the recorded drives. */
+    fun clear() {
+        prefs.edit().clear().apply()
+        Replays.clear()
+    }
 }

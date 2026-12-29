@@ -50,7 +50,11 @@ abstract class ThemedScreen : ComponentActivity() {
     protected val accent: Int get() = theme.accent
     protected val isLight: Boolean get() = Color.luminance(bg) > 0.5f
     /** A card a little lighter (dark themes) or darker (parchment) than the background. */
-    protected val cardColor: Int get() = if (isLight) mix(bg, Color.BLACK, 0.06f) else mix(bg, Color.WHITE, 0.06f)
+    protected val cardColor: Int get() = when {
+        isLight -> mix(bg, Color.BLACK, 0.06f)
+        theme == MapTheme.SPACE -> mix(bg, accent, 0.045f) // white over near-black turns flat gray
+        else -> mix(bg, Color.WHITE, 0.06f)
+    }
     protected val bold: Typeface get() = Typeface.create(if (theme.hud.serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.BOLD)
     protected val plain: Typeface get() = Typeface.create(if (theme.hud.serif) Typeface.SERIF else Typeface.SANS_SERIF, Typeface.NORMAL)
 
@@ -105,6 +109,8 @@ abstract class ThemedScreen : ComponentActivity() {
             if (!animate) scroll.scrollTo(0, y)
         }
         window.statusBarColor = Color.TRANSPARENT
+        // Dark clock and battery on the paper themes, light ones on the rest.
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = isLight
         if (animate) playEntrance()
     }
 
