@@ -76,9 +76,9 @@ class OfflineActivity : ThemedScreen() {
 
         header("Good to know")
         val g = card()
-        row(g, "Works with no signal", "Streets, names and places, in every theme. A route you've started keeps going.", icon = "✓")
+        row(g, "Works with no signal", "Streets, names and places. If you miss a turn, it gets you back on your route.", icon = "✓")
         divider(g)
-        row(g, "Still needs a connection", "Finding places, new routes and reroutes, traffic and weather.", icon = "✕")
+        row(g, "Still needs a connection", "Finding places, new routes, traffic and weather.", icon = "✕")
     }
 
     private fun mb(bytes: Long) = if (bytes < 1_000_000) "<1 MB" else "${Math.round(bytes / 1e6)} MB"

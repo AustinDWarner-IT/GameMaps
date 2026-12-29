@@ -190,6 +190,33 @@ object RouteClient {
         }.sortedBy { it.durationS }
     }
 
+    /**
+     * Seconds to drive each leg of [points], to be at the last one at [arriveBy] after staying
+     * [staysMin] at each stop. With a TomTom key every leg is asked for at the time you'd be on it
+     * (working back from the end), so it expects the usual traffic; OSRM only knows clear roads.
+     */
+    suspend fun legs(points: List<Point>, staysMin: List<Int>, arriveBy: Long): List<Double> = withContext(Dispatchers.IO) {
+        if (!hasTraffic) {
+            val json = JSONObject(get(osrmUrl(points).replace("overview=full", "overview=false").replace("&steps=true", "")))
+            if (json.optString("code") != "Ok") error("Routing failed: ${json.optString("message")}")
+            val legs = json.getJSONArray("routes").getJSONObject(0).getJSONArray("legs")
+            return@withContext (0 until legs.length()).map { legs.getJSONObject(it).getDouble("duration") }
+        }
+        val out = DoubleArray(points.size - 1)
+        var at = arriveBy
+        for (i in out.indices.reversed()) {
+            fun ask(whenArg: String) = JSONObject(get(tomtomUrl(listOf(points[i], points[i + 1])) + whenArg))
+                .getJSONArray("routes").getJSONObject(0).getJSONObject("summary").getDouble("travelTimeInSeconds")
+            // Already due (or nearly): what it takes right now.
+            out[i] = if (at < System.currentTimeMillis() + 10 * 60_000L) ask("")
+            else try { ask("&arriveAt=" + URLEncoder.encode(rfc3339(at), "UTF-8")) } catch (_: Exception) { ask("") }
+            at -= (out[i] * 1000).toLong() + (staysMin.getOrNull(i - 1) ?: 0) * 60_000L
+        }
+        out.toList()
+    }
+
+    private fun rfc3339(t: Long) = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.US).format(java.util.Date(t))
+
     private fun tomtomUrl(stops: List<Point>, heading: Double? = null, allowTolls: Boolean = false): String {
         val locs = stops.joinToString(":") { "${it.latitude()},${it.longitude()}" }
         return "https://api.tomtom.com/routing/1/calculateRoute/$locs/json" +

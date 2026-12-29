@@ -22,6 +22,7 @@ class GameMapsApp : Application() {
         dev.austin.gamemaps.nav.Replays.init(this)
         dev.austin.gamemaps.nav.Parking.init(this)
         dev.austin.gamemaps.nav.Commute.init(this)
+        dev.austin.gamemaps.nav.TripPlans.init(this)
         Voice.init(this)
         // Live clouds and weather (only fetches while a theme with live weather is picked).
         dev.austin.gamemaps.weather.Weather.start(MainScope())

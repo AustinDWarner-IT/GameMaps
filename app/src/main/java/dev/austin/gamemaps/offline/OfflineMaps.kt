@@ -3,7 +3,9 @@ package dev.austin.gamemaps.offline
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
+import dev.austin.gamemaps.nav.Route
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.maplibre.android.MapLibre
 import org.maplibre.android.module.http.HttpRequestUtil
+import org.maplibre.geojson.Point
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -63,7 +66,19 @@ object OfflineMaps {
     /** What the map loads through. */
     internal val mapHttp by lazy { http.newBuilder().addInterceptor(saved).build() }
 
+    private var net: ConnectivityManager? = null
+
+    /**
+     * Whether the phone is on any network right now. True doesn't promise it works (one bar can be
+     * as good as none), so anything urgent also needs a time limit.
+     */
+    fun online(): Boolean {
+        val cm = net ?: return true
+        return runCatching { cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true }.getOrDefault(true)
+    }
+
     fun init(ctx: Context) {
+        net = ctx.getSystemService(ConnectivityManager::class.java)
         store = OfflineStore(ctx.applicationContext)
         HttpRequestUtil.setOkHttpClient(mapHttp)
         // Keep asking even when the phone says it's offline: saved squares can still answer.
@@ -74,7 +89,7 @@ object OfflineMaps {
                 override fun onAvailable(network: Network) { scope.launch { MapLibre.setConnected(true) } }
             })
         }
-        scope.launch { refresh() }
+        scope.launch { refresh(); withContext(Dispatchers.IO) { quietly { store.trimTrips(TRIP_DAYS, TRIP_BYTES) } } }
     }
 
     private suspend fun refresh() { _areas.value = withContext(Dispatchers.IO) { store.areas() } }
@@ -85,7 +100,7 @@ object OfflineMaps {
         when (val ask = MapRequest.of(req.url.host, req.url.encodedPath)) {
             null -> chain.proceed(req)
             is MapRequest.Tile -> {
-                val body = quietly { store.tile(ask.id) }
+                val body = quietly { store.anyTile(ask.id) }
                 if (body == null) chain.proceed(req)
                 else if (body.isEmpty()) answer(req, 204, ByteArray(0), null)
                 else answer(req, 200, unzip(body), "application/vnd.mapbox-vector-tile")
@@ -124,6 +139,71 @@ object OfflineMaps {
     private fun unzip(b: ByteArray): ByteArray =
         if (b.size > 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte()) GZIPInputStream(ByteArrayInputStream(b)).use { it.readBytes() } else b
 
+    // --- Along the route, for when the signal drops ---
+
+    private const val TRIP_DAYS = 30
+    private const val TRIP_BYTES = 80_000_000L
+    private var corridorJob: Job? = null
+    /** The last [saveAlong] couldn't get everything (the signal dropped partway). */
+    @Volatile var routeMapUnfinished = false
+        private set
+
+    /** Quietly keeps the streets along [r] between [fromM] and [toM] meters, skipping what's already on the phone. */
+    fun saveAlong(r: Route, fromM: Double, toM: Double) {
+        if (corridorJob?.isActive == true) corridorJob?.cancel()
+        routeMapUnfinished = false
+        corridorJob = scope.launch(Dispatchers.IO) {
+            try {
+                val want = RouteCorridor.cover(r.points, r.cumulativeM, r.steps.map { it.location }, fromM, toM).filter { store.anyTile(it) == null }
+                Log.i(TAG, "Route map: ${want.size} squares to save")
+                if (want.isEmpty()) return@launch
+                val template = prepare()
+                val next = AtomicInteger(); val failed = AtomicInteger()
+                List(OfflineArea.PARALLEL) {
+                    launch {
+                        while (isActive && failed.get() < 6) {
+                            val t = want.getOrNull(next.getAndIncrement()) ?: break
+                            if (fetchTile(template, t, store::putTripTile) == null) failed.incrementAndGet()
+                        }
+                    }
+                }.joinAll()
+                routeMapUnfinished = failed.get() > 0
+                Log.i(TAG, "Route map: done, ${failed.get()} failed")
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { routeMapUnfinished = true; Log.w(TAG, "Route map: $e") }
+        }
+    }
+
+    /**
+     * A way back onto [old] over the saved streets, no signal needed. Looks close by first, then
+     * further out. Null when this area isn't saved or nothing leads back.
+     */
+    suspend fun rejoin(here: Point, heading: Double?, old: Route, fromIndex: Int, limitIndex: Int, avoidTolls: Boolean): Route? =
+        withContext(Dispatchers.Default) {
+            val n = 1 shl OfflineArea.MAX_ZOOM
+            val cx = ((here.longitude() + 180) / 360 * n).toInt()
+            val cy = ((1 - kotlin.math.asinh(kotlin.math.tan(Math.toRadians(here.latitude()))) / Math.PI) / 2 * n).toInt()
+            val read = HashMap<TileId, RoadTile>(); var size = 0L
+            val began = System.currentTimeMillis()
+            for (reach in 1..3) {
+                val before = read.size
+                for (x in cx - reach..cx + reach) for (y in cy - reach..cy + reach) {
+                    val t = TileId(OfflineArea.MAX_ZOOM, Math.floorMod(x, n), y)
+                    if (t in read) continue
+                    val body = quietly { store.anyTile(t) } ?: continue
+                    size += body.size
+                    if (size > 5_000_000 && reach > 1) return@withContext null // too much city to hold at once
+                    quietly { RoadTiles.read(t, body) }?.let { read[t] = it }
+                }
+                if (read.size == before) continue
+                val g = RoadGraph(read.values.toList()).apply { this.avoidTolls = avoidTolls }
+                Rejoin.route(g, here, heading, old, fromIndex, limitIndex)?.let {
+                    Log.i(TAG, "Way back: ${read.size} squares, ${it.steps.size} steps, ${System.currentTimeMillis() - began} ms")
+                    return@withContext it
+                }
+            }
+            null
+        }
+
     // --- Saving an area ---
 
     /** Starts saving [area] (one at a time). [fresh] downloads squares that are already there again. */
@@ -144,7 +224,7 @@ object OfflineMaps {
                         launch {
                             while (isActive && bytes.get() < OfflineArea.MAX_BYTES && failed.get() < 25) {
                                 val t = tiles.getOrNull(next.getAndIncrement()) ?: break
-                                val size = if (!fresh && store.hasTile(t)) 0 else fetchTile(template, t)
+                                val size = if (!fresh && store.hasTile(t)) 0 else fetchTile(template, t, store::putTile)
                                 if (size == null) failed.incrementAndGet() else { done.incrementAndGet(); bytes.addAndGet(size.toLong()) }
                                 _progress.value = Progress(area, done.get(), tiles.size, bytes.get())
                             }
@@ -202,7 +282,7 @@ object OfflineMaps {
         }
 
     /** Downloads and keeps one square, still zipped. Returns its size, or null if it couldn't be had after three tries. */
-    private suspend fun fetchTile(template: String, t: TileId): Int? {
+    private suspend fun fetchTile(template: String, t: TileId, save: (TileId, ByteArray) -> Unit): Int? {
         val url = template.replace("{z}", "${t.z}").replace("{x}", "${t.x}").replace("{y}", "${t.y}")
         repeat(3) { attempt ->
             if (attempt > 0) delay(1_500L * attempt)
@@ -217,7 +297,7 @@ object OfflineMaps {
                         }
                     }
             } catch (_: IOException) { null }
-            if (body != null) { store.putTile(t, body); return body.size }
+            if (body != null) { save(t, body); return body.size }
         }
         return null
     }

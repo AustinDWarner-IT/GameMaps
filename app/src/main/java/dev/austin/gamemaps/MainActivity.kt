@@ -400,6 +400,21 @@ class MainActivity : ComponentActivity() {
 
     /** An address/place handed over by another app (Contacts, Messages, a share, a geo: link). */
     private fun handleExternal(intent: Intent?) {
+        // "Start trip" on a planned trip's reminder or in the planner.
+        if (intent?.action == dev.austin.gamemaps.nav.Commute.ACTION_GO && intent.hasExtra(dev.austin.gamemaps.nav.TripPlans.EXTRA_PLAN)) {
+            val plan = dev.austin.gamemaps.nav.TripPlans.get(intent.getLongExtra(dev.austin.gamemaps.nav.TripPlans.EXTRA_PLAN, 0))
+            intent.action = null
+            if (plan == null) banner("That trip was deleted")
+            else lifecycleScope.launch {
+                if (NavState.awaitFix() == null) { banner("Waiting for GPS…"); return@launch }
+                try {
+                    currentPlace = null
+                    dev.austin.gamemaps.nav.TripPlans.start(applicationContext, plan)
+                    banner("Heading to ${plan.to.name}")
+                } catch (e: Exception) { banner(e.message ?: "Couldn't start the trip") }
+            }
+            return
+        }
         // Tapped a commute heads-up: show the routes to Work / Home.
         if (intent?.action == dev.austin.gamemaps.nav.Commute.ACTION_GO) {
             val place = if (intent.getStringExtra(dev.austin.gamemaps.nav.Commute.EXTRA_PLACE) == "home") Places.home.value else Places.work.value
@@ -1445,6 +1460,9 @@ class MainActivity : ComponentActivity() {
             else add(M("🅿", "Save parking spot", "Remember where the car is") { parkHere() })
             add(M("⌂", "Saved places", "Home, work, favorites") {
                 openFrom(it, dev.austin.gamemaps.ui.PlacesActivity::class.java) })
+            add(M("🗓", "Trip planner", dev.austin.gamemaps.nav.TripPlans.list.value.firstOrNull { !it.started }
+                ?.let { p -> p.leaveBy?.let { "${p.to.name}: leave by ${dev.austin.gamemaps.nav.TripPlans.day(it)}" } } ?: "Stops, and when to leave") {
+                openFrom(it, dev.austin.gamemaps.ui.TripPlannerActivity::class.java) })
             add(M("⬇", "Offline maps", "The map with no signal") {
                 openFrom(it, dev.austin.gamemaps.ui.OfflineActivity::class.java) })
             add(M("⚙", "Options", "Themes, voice, units, route") {

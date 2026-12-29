@@ -3,36 +3,21 @@ package dev.austin.gamemaps.ui
 import android.Manifest
 import android.content.Intent
 import android.provider.ContactsContract
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.View
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.lifecycle.lifecycleScope
 import dev.austin.gamemaps.nav.EtaShare
 import dev.austin.gamemaps.nav.Favorites
-import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.Place
 import dev.austin.gamemaps.nav.Places
-import dev.austin.gamemaps.nav.SearchClient
-import dev.austin.gamemaps.nav.formatDistance
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.maplibre.geojson.Point
 
 /** Saved places: Home, Work, favorites, recents, and who gets your ETA texts. */
-class PlacesActivity : ThemedScreen() {
+class PlacesActivity : PlacePickerScreen() {
     override val screenTitle = "Saved places"
     override val screenSubtitle = "Tap a place to change, rename or remove it"
     override val refreshOnReturn = true
-
-    /** Open search box: title + what to do with the picked place. */
-    private var picker: Pair<String, (Place) -> Unit>? = null
-    private var searchJob: Job? = null
 
     private val pickContact = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         val uri = res.data?.data ?: return@registerForActivityResult
@@ -61,13 +46,8 @@ class PlacesActivity : ThemedScreen() {
         super.onCreate(savedInstanceState)
     }
 
-    private fun here() = NavState.location.value?.let { Point.fromLngLat(it.longitude, it.latitude) }
-    private fun detail(p: Place): String = listOfNotNull(
-        here()?.let { formatDistance(SearchClient.distance(it, p.point)) }, p.address.ifBlank { null },
-    ).joinToString("  ·  ")
-
     override fun build() {
-        picker?.let { (title, onPick) -> searchCard(title, onPick) }
+        picker?.let { (title, onPick) -> searchCard(title, onPick = onPick) }
 
         header("Home & Work")
         val hw = card()
@@ -192,56 +172,11 @@ class PlacesActivity : ThemedScreen() {
         field.requestFocus(); field.selectAll(); showKeyboard(field)
     }
 
-    // --- Search box for picking a place ---------------------------------------------------
-
-    private fun openPicker(title: String, onPick: (Place) -> Unit) {
-        picker = title to onPick
-        render(animate = false)
-    }
-
-    private fun searchCard(title: String, onPick: (Place) -> Unit) {
-        header(title)
-        val c = card()
-        val field = editField("Search a place or address")
-        val box = LinearLayout(this).apply { setPadding(px(10f), px(10f), px(10f), px(6f)) }
-        box.addView(field, LinearLayout.LayoutParams(-1, -2))
-        c.addView(box)
-        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        c.addView(results)
-        pills(c, pill("Cancel") { picker = null; hideKeyboard(field); render(false) })
-        field.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
-            override fun afterTextChanged(e: Editable?) {
-                searchJob?.cancel()
-                val q = e?.toString().orEmpty()
-                if (q.trim().length < 2) { results.removeAllViews(); return }
-                searchJob = lifecycleScope.launch {
-                    delay(300)
-                    val found = runCatching { SearchClient.suggest(q, here()) }.getOrDefault(emptyList()).take(5)
-                    results.removeAllViews()
-                    if (found.isEmpty()) row(results, "No matches", icon = "·")
-                    found.forEachIndexed { i, p ->
-                        val r = row(results, p.name, detail(p).ifBlank { null }, icon = "›") {
-                            hideKeyboard(field); picker = null; onPick(p); render(false)
-                        }
-                        r.alpha = 0f; r.translationY = 8 * dp
-                        r.animate().alpha(1f).translationY(0f).setStartDelay(i * 35L).setDuration(220).start()
-                    }
-                }
-            }
-        })
-        field.post { field.requestFocus(); showKeyboard(field) }
-    }
-
     private fun chooseContact() {
         runCatching {
             pickContact.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
         }.onFailure { banner("No contacts app found") }
     }
-
-    private fun showKeyboard(v: EditText) = getSystemService(InputMethodManager::class.java).showSoftInput(v, 0)
-    private fun hideKeyboard(v: View) = getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
 
     companion object {
         /** "home" / "work": open straight into picking that place. */

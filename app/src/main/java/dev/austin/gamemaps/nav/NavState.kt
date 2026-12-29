@@ -1,5 +1,8 @@
 package dev.austin.gamemaps.nav
 
+import dev.austin.gamemaps.offline.OfflineMaps
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import android.location.Location
 import dev.austin.gamemaps.settings.Settings
 import dev.austin.gamemaps.weather.RouteWeather
@@ -218,6 +221,14 @@ object NavState {
     private var offRouteCount = 0
     private var reroutingBusy = false
 
+    /** On a way back worked out without signal: keep trying for a proper route (with traffic). */
+    private var signalWait: Job? = null
+    private var noMapToldMs = 0L
+    /** The route whose map is being kept, and how far along it that reaches. */
+    private var keptRoute: Route? = null
+    private var keptToM = 0.0
+    private var keepCheckMs = 0L
+
     private var lastMoved: Location? = null
 
     /** Index of the route point you're nearest to (your progress along the line). */
@@ -310,6 +321,17 @@ object NavState {
         Places.addRecent(place)
     }
 
+    /** Route to [place] through [via], in that order (a planned trip). */
+    suspend fun navigateTo(place: Place, via: List<Place>) {
+        val here = _location.value?.toPoint() ?: error("No GPS fix yet")
+        val r = RouteClient.route(here, place.point, via.map { it.point })
+        begin(place.point, r)
+        destinationName = place.name
+        _stops.value = via
+        _eta.value = formatEta(r)
+        Places.addRecent(place)
+    }
+
     private suspend fun startRoute(here: Point, dest: Point) {
         begin(dest, RouteClient.route(here, dest))
     }
@@ -376,6 +398,7 @@ object NavState {
             if (here != null && distanceM(here, p.point) < 200) Parking.clear()
         }
         refreshJob?.cancel(); refreshJob = null
+        signalWait?.cancel(); signalWait = null
         destination = dest
         _stops.value = emptyList()
         tripStartMs = System.currentTimeMillis(); tripMeters = 0.0; tripTop = 0.0
@@ -459,6 +482,7 @@ object NavState {
         ) else null
         walking = false
         refreshJob?.cancel(); refreshJob = null
+        signalWait?.cancel(); signalWait = null
         arrivalJob?.cancel(); arrivalJob = null
         justArrived = false
         _rerouting.value = false
@@ -507,6 +531,23 @@ object NavState {
         _location.value?.let { track(it, r) }
         if (RouteClient.hasTraffic && refreshJob == null && !walking) startTrafficRefresh()
         loadIncidents(r)
+        keepMap(r)
+    }
+
+    /** Keeps the streets for the next 60 miles or so on the phone, topping up as you go. */
+    private fun keepMap(r: Route) {
+        if (!Settings.saveRouteMap.value || walking) return
+        val total = r.cumulativeM.lastOrNull() ?: return
+        val missing = OfflineMaps.routeMapUnfinished
+        if (keptRoute === r && !missing && (keptToM >= total || routeAtM < keptToM - 40_000)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (keptRoute === r || !OfflineMaps.online()) { // not on every GPS fix
+            if (now - keepCheckMs < 60_000) return
+            keepCheckMs = now
+            if (!OfflineMaps.online()) return
+        }
+        keptRoute = r; keptToM = routeAtM + 100_000
+        OfflineMaps.saveAlong(r, routeAtM, keptToM)
     }
 
     /**
@@ -936,6 +977,7 @@ object NavState {
         trackCameras(here, r)
         trackWeather(r)
         updateTimeLeft(r)
+        keepMap(r)
 
         val lookahead = if ((_location.value?.speed ?: 0f) > 20f) 3200.0 else 1600.0
         for (t in r.traffic) {
@@ -1040,21 +1082,76 @@ object NavState {
         }
         scope.launch {
             try {
-                val fresh = if (walking) RouteClient.walkRoute(start, dest)
-                else try {
-                    RouteClient.route(start, dest, stopPoints(), dir)
-                } catch (e: Exception) {
-                    // Avoid-tolls from a toll road can come back empty: allow tolls rather than U-turn.
-                    if (onToll) RouteClient.route(start, dest, stopPoints(), dir, allowTolls = true) else throw e
+                if (walking) setRoute(RouteClient.walkRoute(start, dest))
+                else {
+                    val ask = if (!OfflineMaps.online()) null else scope.async {
+                        try {
+                            RouteClient.route(start, dest, stopPoints(), dir)
+                        } catch (e: Exception) {
+                            // Avoid-tolls from a toll road can come back empty: allow tolls rather than U-turn.
+                            if (onToll) RouteClient.route(start, dest, stopPoints(), dir, allowTolls = true) else throw e
+                        }
+                    }
+                    // A weak signal can hang for half a minute, long past the next turn: don't wait for it.
+                    val quick = ask?.let { a -> withTimeoutOrNull(REROUTE_WAIT_MS) { runCatching { a.await() }.getOrNull() } }
+                    if (quick != null) { signalWait?.cancel(); signalWait = null; setRoute(quick) }
+                    else {
+                        val back = rejoin(start, dir)
+                        if (destination !== dest) return@launch // ended meanwhile
+                        if (back != null) {
+                            ask?.cancel()
+                            setRoute(back)
+                            if (signalWait == null) _alerts.tryEmit("No signal. Using the saved map to get you back on route")
+                            waitForSignal()
+                        } else setRoute((ask ?: error("No signal and no saved map here")).await())
+                    }
                 }
-                setRoute(fresh)
             } catch (_: Exception) {
+                val now = System.currentTimeMillis()
+                if (!walking && destination === dest && now - noMapToldMs > 120_000) {
+                    noMapToldMs = now
+                    _alerts.tryEmit("No signal, and no saved map here. Head back to your route when you can")
+                }
                 // keep old route; will retry on next off-route streak
                 _route.value?.let { r -> _instruction.value = r.steps.getOrNull(stepIndex)?.text }
             } finally {
                 offRouteCount = 0; wrongWayCount = 0; parallelSinceMs = 0L
                 reroutingBusy = false
                 _rerouting.value = false
+            }
+        }
+    }
+
+    private const val REROUTE_WAIT_MS = 7_000L
+
+    /** The way back to the route over saved streets, never past the next stop. */
+    private suspend fun rejoin(start: Point, dir: Double?): Route? {
+        val r = _route.value ?: return null
+        val at = routeIndex.coerceIn(0, (r.points.size - 2).coerceAtLeast(0))
+        val limit = _stops.value.firstOrNull()?.let { nearestIndex(r.points, it.point, at, r.points.size).coerceAtLeast(at + 1) } ?: r.points.lastIndex
+        return try { OfflineMaps.rejoin(start, dir, r, at, limit, Settings.avoidTolls.value) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+
+    /** Once there's signal again, swap in a proper route from wherever you are. */
+    private fun waitForSignal() {
+        if (signalWait?.isActive == true) return
+        signalWait = scope.launch {
+            while (isActive) {
+                delay(15_000)
+                val dest = destination ?: break
+                val here = _location.value?.toPoint() ?: continue
+                if (reroutingBusy || !OfflineMaps.online()) continue
+                val fresh = try { routeFrom(here, dest, stopPoints()) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { continue }
+                if (destination !== dest || reroutingBusy) continue
+                signalWait = null
+                setRoute(fresh)
+                android.util.Log.i("OfflineMaps", "Signal's back: route updated")
+                _alerts.tryEmit("Signal's back. Route updated")
+                break
             }
         }
     }

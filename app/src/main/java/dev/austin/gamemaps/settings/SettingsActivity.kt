@@ -87,6 +87,9 @@ class SettingsActivity : ThemedScreen() {
         toggle(m, "Live weather", Settings.liveWeather, "Nordic: real clouds, rain and snow drawn over the map where you are"); divider(m)
         toggle(m, "Auto-zoom with speed", Settings.autoZoom)
 
+        divider(m)
+        toggle(m, "Save the map along your route", Settings.saveRouteMap, "Gets you back on route with no signal. A few MB for each new route")
+
         val saved = dev.austin.gamemaps.offline.OfflineMaps.areas.value
         divider(m)
         row(m, "Offline maps", if (saved.isEmpty()) "Save an area so the map works with no signal"

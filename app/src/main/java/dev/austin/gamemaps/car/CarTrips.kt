@@ -5,6 +5,8 @@ import androidx.car.app.Screen
 import androidx.lifecycle.lifecycleScope
 import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.Place
+import dev.austin.gamemaps.nav.TripPlan
+import dev.austin.gamemaps.nav.TripPlans
 import dev.austin.gamemaps.settings.Settings
 import kotlinx.coroutines.launch
 
@@ -17,6 +19,18 @@ internal fun Screen.startTrip(place: Place) {
     lifecycleScope.launch {
         try {
             NavState.navigateTo(place)
+            screenManager.popToRoot()
+        } catch (e: Exception) {
+            CarToast.makeText(carContext, e.message ?: "Routing failed", CarToast.LENGTH_LONG).show()
+        }
+    }
+}
+
+/** Set off on a planned trip, stops and all. */
+internal fun Screen.startPlan(plan: TripPlan) {
+    lifecycleScope.launch {
+        try {
+            TripPlans.start(carContext.applicationContext, plan)
             screenManager.popToRoot()
         } catch (e: Exception) {
             CarToast.makeText(carContext, e.message ?: "Routing failed", CarToast.LENGTH_LONG).show()

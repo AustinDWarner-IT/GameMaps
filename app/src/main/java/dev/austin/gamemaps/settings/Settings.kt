@@ -84,6 +84,9 @@ object Settings {
     /** Rain, snow, ice, storms and fog where you'll be when you get there. */
     val routeWeather = toggle("route_weather", true)
 
+    /** Keep the streets along each route on the phone, so a missed turn with no signal can still be fixed. */
+    val saveRouteMap = toggle("save_route_map", true)
+
     // Starting a route
     /** Show the different ways there (and pick one) before driving. */
     val routePreview = toggle("route_preview", true)

@@ -12,6 +12,7 @@ import dev.austin.gamemaps.nav.Favorites
 import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.Place
 import dev.austin.gamemaps.nav.Places
+import dev.austin.gamemaps.nav.TripPlans
 import dev.austin.gamemaps.nav.formatDistance
 import org.maplibre.geojson.Point
 
@@ -33,6 +34,7 @@ class FavoritesScreen(carContext: CarContext) : Screen(carContext) {
             recents.forEach { add("↺ ${it.name}" to it) }
         }.take(limit - 1)
 
+        val plans = TripPlans.soon().take(2)
         val items = ItemList.Builder()
         items.addItem(
             Row.Builder()
@@ -41,7 +43,16 @@ class FavoritesScreen(carContext: CarContext) : Screen(carContext) {
                 .setOnClickListener { screenManager.push(VoiceSearchScreen(carContext)) }
                 .build()
         )
-        rows.forEach { (title, place) ->
+        plans.forEach { p ->
+            items.addItem(
+                Row.Builder()
+                    .setTitle("🗓 ${p.to.name}")
+                    .addText(listOfNotNull(p.leaveBy?.let { "Leave by ${TripPlans.time(it)}" }, p.stopsText, "be there by ${TripPlans.time(p.arriveBy)}").joinToString(" · "))
+                    .setOnClickListener { startPlan(p) }
+                    .build()
+            )
+        }
+        rows.take(limit - 1 - plans.size).forEach { (title, place) ->
             items.addItem(
                 Row.Builder()
                     .setTitle(title)
