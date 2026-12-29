@@ -30,12 +30,18 @@ data class TripLive(
     val stops: List<Place>,
     /** 0..1 along the route. */
     val progress: Float,
+    /** License plate cameras (null while loading, or when turned off). */
+    val cameras: CameraCount? = null,
 ) {
     val avgSpeedMs: Double get() = if (elapsedMs > 0) drivenM / (elapsedMs / 1000.0) else 0.0
 }
 
 /** One finished drive. */
-data class TripSummary(val destination: String?, val durationMs: Long, val distanceM: Double, val topSpeedMs: Double)
+data class TripSummary(
+    val destination: String?, val durationMs: Long, val distanceM: Double, val topSpeedMs: Double,
+    /** License plate cameras passed (null when turned off or not loaded). */
+    val cameras: Int? = null,
+)
 
 /** Lane layout for route points [start, end] (TomTom only). */
 data class LaneSection(val start: Int, val end: Int, val lanes: List<LaneInfo>)
@@ -104,6 +110,10 @@ fun spokenDistance(meters: Double): String {
 }
 
 /** Route choices to a place, shown before you start driving. [selected] indexes [routes]. */
-data class RoutePreview(val place: Place, val routes: List<Route>, val selected: Int = 0) {
+data class RoutePreview(
+    val place: Place, val routes: List<Route>, val selected: Int = 0,
+    /** License plate cameras along each of [routes] (null until loaded, or when turned off). */
+    val cameras: List<List<RouteCamera>>? = null,
+) {
     val route: Route get() = routes[selected]
 }

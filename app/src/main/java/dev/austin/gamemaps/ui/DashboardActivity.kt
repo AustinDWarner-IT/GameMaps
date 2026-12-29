@@ -13,6 +13,7 @@ import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import dev.austin.gamemaps.nav.Cameras
 import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.Stats
 import dev.austin.gamemaps.nav.TripLive
@@ -101,7 +102,7 @@ class DashboardActivity : ThemedScreen() {
         tiles(lc, listOf(
             "speed" to "", "average" to "", "top speed" to "", "driving for" to "",
             "driven" to "", "traffic" to "", "stops" to "", "time left" to "",
-        ), liveKeys = true)
+        ) + if (Settings.cameras.value && !NavState.walking) listOf("plate cameras passed" to "") else emptyList(), liveKeys = true)
         update(t, first = true)
     }
 
@@ -142,6 +143,7 @@ class DashboardActivity : ThemedScreen() {
         live["driven"]?.text = formatDistance(t.drivenM)
         live["traffic"]?.text = if (t.trafficDelayS >= 60) "+${(t.trafficDelayS / 60).toInt()} min" else "Clear"
         live["stops"]?.text = t.stops.firstOrNull()?.let { "${t.stops.size} · ${it.name}" } ?: "None"
+        live["plate cameras passed"]?.text = Cameras.progress(t.cameras)
         live["time left"]?.text = duration((t.remainingS * 1000).toLong())
     }
 

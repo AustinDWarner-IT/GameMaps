@@ -11,6 +11,7 @@ import androidx.car.app.navigation.model.RoutePreviewNavigationTemplate
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import dev.austin.gamemaps.nav.Cameras
 import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.Place
 import dev.austin.gamemaps.nav.formatDistance
@@ -64,6 +65,7 @@ class RoutePreviewScreen(carContext: CarContext, private val place: Place) : Scr
                 Row.Builder()
                     .setTitle(listOfNotNull(if (mins < 60) "$mins min" else "${mins / 60} h ${mins % 60} min", tag).joinToString("  ·  "))
                     .addText(listOfNotNull(formatDistance(r.distanceM), r.via?.let { "via $it" }).joinToString("  ·  "))
+                    .apply { p.cameras?.getOrNull(i)?.let { addText(Cameras.label(it.size)) } }
                     .build()
             )
         }

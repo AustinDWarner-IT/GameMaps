@@ -3,6 +3,7 @@ package dev.austin.gamemaps.nav
 import dev.austin.gamemaps.settings.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,6 +21,7 @@ import kotlin.math.cos
 object RouteClient {
     private const val ROUTER_BASE = "https://router.project-osrm.org"
     private const val GEOCODER_BASE = "https://nominatim.openstreetmap.org"
+    private const val OVERPASS = "https://overpass-api.de/api/interpreter"
     private const val USER_AGENT = "GameMapsPersonal/0.1 (personal sideload)"
 
     private fun get(url: String): String {
@@ -104,6 +106,48 @@ object RouteClient {
             parseOsrm(json.getJSONArray("routes").getJSONObject(0))
         }
     }
+
+    /**
+     * Current TomTom incidents (construction, closures, crashes, hazards...) inside each box
+     * ("minLon,minLat,maxLon,maxLat"), merged. Empty without a key.
+     */
+    suspend fun incidents(boxes: List<String>): List<Incident> = withContext(Dispatchers.IO) {
+        if (!hasTraffic) return@withContext emptyList()
+        val fields = URLEncoder.encode(Incidents.FIELDS, "UTF-8")
+        val seen = LinkedHashMap<String, Incident>()
+        for (box in boxes) {
+            val json = get(
+                "https://api.tomtom.com/traffic/services/5/incidentDetails?key=$tomtomKey&bbox=$box" +
+                    "&fields=$fields&language=en-US&timeValidityFilter=present"
+            )
+            for (inc in Incidents.parse(json)) seen.putIfAbsent(inc.id, inc)
+        }
+        seen.values.toList()
+    }
+
+    /** Traffic lights and stop signs in [tiles] (OpenStreetMap; free, no key). Only the area is sent, not your route. */
+    suspend fun signals(tiles: List<Signals.Tile>): List<RoadSignal> = Signals.parse(overpass(Signals.query(tiles)))
+
+    /** License plate cameras in [tiles] (OpenStreetMap; free, no key). Only the area is sent, not your route. */
+    suspend fun cameras(tiles: List<Signals.Tile>): List<PlateCamera> = Cameras.parse(overpass(Cameras.query(tiles)))
+
+    /** One at a time: the free server turns away several requests at once. */
+    private val overpassLock = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun overpass(query: String): String = overpassLock.withLock { withContext(Dispatchers.IO) {
+        val conn = URL(OVERPASS).openConnection() as HttpURLConnection
+        conn.setRequestProperty("User-Agent", USER_AGENT)
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 30_000
+        conn.doOutput = true
+        try {
+            conn.outputStream.use { it.write("data=${URLEncoder.encode(query, "UTF-8")}".toByteArray()) }
+            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode} from Overpass")
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    } }
 
     /**
      * Posted speed limit (km/h) of the road at [p], for when there's no route to read it from.

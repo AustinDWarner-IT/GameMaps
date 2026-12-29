@@ -18,9 +18,12 @@ class OptionsScreen(carContext: CarContext) : Screen(carContext) {
     private val options = listOf(
         "Voice guidance" to Settings.voice,
         "3D driving view" to Settings.drivingView,
+        "Eye-level view at turns" to Settings.turnView,
         "Keep map clear of turn card" to Settings.carClearOfCard,
         "Arrow near bottom" to Settings.carArrowLow,
         "Show traffic" to Settings.traffic,
+        "Traffic lights & stop signs" to Settings.signals,
+        "License plate cameras" to Settings.cameras,
         "North up" to Settings.northUp,
         "Compare routes first" to Settings.routePreview,
         "Avoid tolls" to Settings.avoidTolls,

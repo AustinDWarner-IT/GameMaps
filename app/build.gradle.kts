@@ -56,4 +56,8 @@ dependencies {
 
     // MapLibre (open-source map renderer, no API key)
     implementation("org.maplibre.gl:android-sdk:11.8.0")
+
+    testImplementation("junit:junit:4.13.2")
+    // Real org.json for unit tests (Android's copy is a stub off-device).
+    testImplementation("org.json:json:20240303")
 }

@@ -18,6 +18,16 @@
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
+    <!-- Car 🎤 voice search: records from the car's mic (Android Auto) and hands it to speech recognition -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <queries>
+        <!-- Lets SpeechRecognizer find the phone's recognizer (Android 11+ package visibility) -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".GameMapsApp"
         android:label="@string/app_name"

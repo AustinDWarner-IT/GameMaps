@@ -1,7 +1,6 @@
 package dev.austin.gamemaps.car
 
 import androidx.car.app.CarContext
-import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Action
@@ -9,13 +8,11 @@ import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
-import androidx.lifecycle.lifecycleScope
 import dev.austin.gamemaps.nav.Favorites
 import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.Place
 import dev.austin.gamemaps.nav.Places
 import dev.austin.gamemaps.nav.formatDistance
-import kotlinx.coroutines.launch
 import org.maplibre.geojson.Point
 
 /** Home, Work, favorites and recent places on the car screen: one tap to go (no typing while driving). */
@@ -34,16 +31,22 @@ class FavoritesScreen(carContext: CarContext) : Screen(carContext) {
             work?.let { add("Work" to it) }
             favs.forEach { add("★ ${it.name}" to it) }
             recents.forEach { add("↺ ${it.name}" to it) }
-        }.take(limit)
+        }.take(limit - 1)
 
         val items = ItemList.Builder()
-        if (rows.isEmpty()) items.setNoItemsMessage("Set Home/Work or save places with ☆ on your phone")
+        items.addItem(
+            Row.Builder()
+                .setTitle("🎤 Search by voice")
+                .addText(if (rows.isEmpty()) "Or set Home/Work and save places with ☆ on your phone" else "Say a place, or “take me home”")
+                .setOnClickListener { screenManager.push(VoiceSearchScreen(carContext)) }
+                .build()
+        )
         rows.forEach { (title, place) ->
             items.addItem(
                 Row.Builder()
                     .setTitle(title)
                     .apply { detail(place)?.let { addText(it) } }
-                    .setOnClickListener { go(place) }
+                    .setOnClickListener { startTrip(place) }
                     .build()
             )
         }
@@ -55,21 +58,6 @@ class FavoritesScreen(carContext: CarContext) : Screen(carContext) {
             .build()
     }
 
-    private fun go(place: Place) {
-        // Compare routes first (on by default), or just go.
-        if (dev.austin.gamemaps.settings.Settings.routePreview.value) {
-            screenManager.push(RoutePreviewScreen(carContext, place))
-            return
-        }
-        lifecycleScope.launch {
-            try {
-                NavState.navigateTo(place)
-                screenManager.pop()
-            } catch (e: Exception) {
-                CarToast.makeText(carContext, e.message ?: "Routing failed", CarToast.LENGTH_LONG).show()
-            }
-        }
-    }
 }
 
 internal fun detail(p: Place): String? = listOfNotNull(

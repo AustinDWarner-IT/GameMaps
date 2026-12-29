@@ -1,18 +1,24 @@
 package dev.austin.gamemaps.nav
 
 import android.location.Location
+import dev.austin.gamemaps.settings.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.maplibre.geojson.Point
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -54,6 +60,10 @@ object NavState {
     private val _preview = MutableStateFlow<RoutePreview?>(null)
     val preview: StateFlow<RoutePreview?> = _preview
 
+    /** Fires when a new trip begins (not on reroutes or refreshes), for the start-of-trip camera swoop. */
+    private val _tripStarted = MutableSharedFlow<Route>(extraBufferCapacity = 1)
+    val tripStarted: SharedFlow<Route> = _tripStarted
+
     /** Fires once when you reach the destination, with the trip's numbers. */
     private val _arrived = MutableSharedFlow<TripSummary>(extraBufferCapacity = 1)
     val arrived: SharedFlow<TripSummary> = _arrived
@@ -71,6 +81,57 @@ object NavState {
     /** Traffic spots already announced (by location, so route refreshes don't repeat them). */
     private val announcedTraffic = HashSet<String>()
 
+    /** Construction, closures, crashes and hazards still ahead on the route (TomTom key only), nearest first. */
+    private val _incidents = MutableStateFlow<List<RouteIncident>>(emptyList())
+    val incidents: StateFlow<List<RouteIncident>> = _incidents
+    private var incidentJob: Job? = null
+    /** True once this route's incidents arrived (then they replace the road-work traffic warnings). */
+    private var incidentsLoaded = false
+    /** Everything last fetched, so a new route can place it again right away (distances differ per route). */
+    private var rawIncidents: List<Incident> = emptyList()
+    /** Incidents already spoken (by id, so route refreshes don't repeat them). */
+    private val announcedIncidents = HashSet<String>()
+
+    /** Traffic lights and stop signs still ahead on the route, nearest first. */
+    private val _signals = MutableStateFlow<List<RouteSignal>>(emptyList())
+    val signals: StateFlow<List<RouteSignal>> = _signals
+    /** Lights and signs downloaded this session, and the map tiles they cover. */
+    private val knownSignals = HashMap<Long, RoadSignal>()
+    private val signalTiles = HashSet<Signals.Tile>()
+    private var signalJob: Job? = null
+    private var signalRetryAt = 0L
+    /** The route [_signals] was worked out for. */
+    private var signalRoute: Route? = null
+
+    /** The light or stop sign you turn at next, when there's no mistaking which one (null otherwise). */
+    private val _turnAt = MutableStateFlow<SignalKind?>(null)
+    val turnAt: StateFlow<SignalKind?> = _turnAt
+    /** The instruction as shown and spoken: "At the light, turn left onto Main St". */
+    val guidance: StateFlow<String?> = _instruction.combine(_turnAt) { t, at -> t?.let { Signals.phrase(it, at) } }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** Time and distance left, with how bad the traffic ahead is (null when not navigating). */
+    private val _timeLeft = MutableStateFlow<TimeLeft?>(null)
+    val timeLeft: StateFlow<TimeLeft?> = _timeLeft
+
+    // License plate cameras: shown and counted, never announced.
+    /** Cameras still ahead on the route being driven. */
+    private val _tripCameras = MutableStateFlow<List<RouteCamera>>(emptyList())
+    /** Cameras to draw: along the route choice you're looking at, or still ahead on the drive. */
+    val cameras: StateFlow<List<RouteCamera>> = _preview.combine(_tripCameras) { p, t ->
+        if (p != null) p.cameras?.getOrNull(p.selected).orEmpty() else t
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    private val knownCameras = HashMap<Long, PlateCamera>()
+    private val cameraTiles = HashSet<Signals.Tile>()
+    private val cameraLock = kotlinx.coroutines.sync.Mutex()
+    /** What you've gone by and what's ahead this trip. */
+    private var cameraTrip = CameraTrip()
+    private var cameraJob: Job? = null
+    private var cameraRetryAt = 0L
+    /** The route the camera job is for. */
+    private var cameraJobRoute: Route? = null
+    private var camerasComplete = false
+
     /** One-off messages like "Faster route found". */
     private val _alerts = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val alerts: SharedFlow<String> = _alerts
@@ -87,6 +148,7 @@ object NavState {
     private class Ended(
         val route: Route, val destination: Point, val name: String?, val stops: List<Place>, val walking: Boolean,
         val tripStartMs: Long, val tripMeters: Double, val tripTop: Double, val at: Long,
+        val cameraTrip: CameraTrip,
     )
     private var ended: Ended? = null
     private const val UNDO_MS = 20_000L
@@ -104,6 +166,8 @@ object NavState {
 
     /** Index of the route point you're nearest to (your progress along the line). */
     private var routeIndex = 0
+    /** Exact meters along the route (between points too, which can be far apart on straight roads). */
+    private var routeAtM = 0.0
     private var lastEtaUpdateMs = 0L
 
     fun onLocation(loc: Location) {
@@ -180,6 +244,7 @@ object NavState {
         val routes = RouteClient.routes(here, place.point)
         if (routes.isEmpty()) error("No route to ${place.name}")
         _preview.value = RoutePreview(place, routes)
+        loadPreviewCameras(place, routes)
     }
 
     /** Same, for a typed address. */
@@ -233,7 +298,10 @@ object NavState {
         tripStartMs = System.currentTimeMillis(); tripMeters = 0.0; tripTop = 0.0
         tripLast = _location.value; arrivedFired = false
         announcedTraffic.clear()
+        announcedIncidents.clear()
+        clearCameras(); cameraTrip = CameraTrip()
         setRoute(r)
+        _tripStarted.tryEmit(r)
     }
 
     private fun stopPoints() = _stops.value.map { it.point }
@@ -301,6 +369,7 @@ object NavState {
         val r = _route.value; val d = destination
         ended = if (r != null && d != null && !arrivedFired) Ended(
             r, d, destinationName, _stops.value, walking, tripStartMs, tripMeters, tripTop, System.currentTimeMillis(),
+            cameraTrip,
         ) else null
         walking = false
         refreshJob?.cancel(); refreshJob = null
@@ -310,6 +379,11 @@ object NavState {
         _stops.value = emptyList()
         _lanes.value = null
         _speedLimitKmh.value = null
+        incidentJob?.cancel(); incidentJob = null
+        _incidents.value = emptyList(); incidentsLoaded = false; rawIncidents = emptyList()
+        clearSignals()
+        clearCameras()
+        _timeLeft.value = null
         limitLookupAt = null
         _route.value = null
         _instruction.value = null
@@ -326,6 +400,7 @@ object NavState {
         destination = e.destination; destinationName = e.name; walking = e.walking
         _stops.value = e.stops
         tripStartMs = e.tripStartMs; tripMeters = e.tripMeters; tripTop = e.tripTop
+        cameraTrip = e.cameraTrip
         tripLast = _location.value; arrivedFired = false
         setRoute(e.route)
         return true
@@ -340,6 +415,182 @@ object NavState {
         _eta.value = formatEta(r)
         _location.value?.let { track(it, r) }
         if (RouteClient.hasTraffic && refreshJob == null && !walking) startTrafficRefresh()
+        loadIncidents(r)
+    }
+
+    /**
+     * Incidents along [r] from where you are (TomTom key only). Runs on every new route, so the
+     * 5-minute traffic refresh keeps them current too.
+     */
+    private fun loadIncidents(r: Route) {
+        incidentJob?.cancel()
+        if (!RouteClient.hasTraffic || walking) { _incidents.value = emptyList(); incidentsLoaded = false; return }
+        val fromM = routeAtM
+        suspend fun place(found: List<Incident>) {
+            val ahead = withContext(Dispatchers.Default) { Incidents.along(found, r.points, r.cumulativeM) }
+            if (_route.value === r) _incidents.value = ahead.filter { it.atM > routeAtM - 30.0 }
+        }
+        incidentJob = scope.launch {
+            try {
+                if (rawIncidents.isNotEmpty()) place(rawIncidents) // what we know, measured on the new route
+                val found = RouteClient.incidents(Incidents.boxes(r.points, r.cumulativeM, fromM))
+                if (_route.value !== r) return@launch
+                rawIncidents = found
+                place(found)
+                incidentsLoaded = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // network blip: keep what we had; the next refresh tries again
+            }
+        }
+    }
+
+    private fun clearSignals() {
+        signalJob?.cancel(); signalJob = null
+        signalRoute = null
+        if (_signals.value.isNotEmpty()) _signals.value = emptyList()
+        _turnAt.value = null
+    }
+
+    /**
+     * Keeps the lights and stop signs for the next few miles loaded. Each patch of map is downloaded
+     * once and kept, so reroutes and refreshes just place them again.
+     */
+    private fun trackSignals(r: Route) {
+        if (!Settings.signals.value || walking) { if (signalRoute != null) clearSignals(); return }
+        val left = _signals.value.filter { it.atM > routeAtM - 5.0 }
+        if (signalRoute === r && left.size != _signals.value.size) _signals.value = left
+        if (signalJob?.isActive == true && signalRoute === r) return
+
+        val now = System.currentTimeMillis()
+        val missing = Signals.tiles(r.points, r.cumulativeM, routeAtM, routeAtM + 6_000).any { it !in signalTiles }
+        val fetch = missing && now >= signalRetryAt
+        if (signalRoute === r && !fetch) return
+        signalJob?.cancel()
+        signalRoute = r
+        signalJob = scope.launch {
+            placeSignals(r)
+            if (!fetch) return@launch
+            val want = Signals.tiles(r.points, r.cumulativeM, routeAtM, routeAtM + 10_000).filter { it !in signalTiles }.take(16)
+            try {
+                val found = RouteClient.signals(want)
+                if (signalTiles.size > 300) { signalTiles.clear(); knownSignals.clear() }
+                found.forEach { knownSignals[it.id] = it }
+                signalTiles += want
+                placeSignals(r)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                signalRetryAt = System.currentTimeMillis() + 60_000 // free server busy or no signal: try again in a minute
+            }
+        }
+    }
+
+    private suspend fun placeSignals(r: Route) {
+        val known = knownSignals.values.toList()
+        val placed = withContext(Dispatchers.Default) { Signals.along(known, r.points, r.cumulativeM) }
+        if (_route.value === r) _signals.value = placed.filter { it.atM > routeAtM - 5.0 }
+    }
+
+    private fun clearCameras() {
+        cameraJob?.cancel(); cameraJob = null
+        cameraJobRoute = null; camerasComplete = false
+        cameraTrip.unplace()
+        if (_tripCameras.value.isNotEmpty()) _tripCameras.value = emptyList()
+    }
+
+    /** Downloads the cameras for [tiles] that aren't here yet. The free server is asked for a few dozen at a time. */
+    private suspend fun ensureCameras(tiles: Set<Signals.Tile>) = cameraLock.withLock {
+        for (chunk in tiles.filter { it !in cameraTiles }.chunked(30)) {
+            RouteClient.cameras(chunk).forEach { knownCameras[it.id] = it }
+            cameraTiles += chunk
+        }
+    }
+
+    /** Counts the cameras on each route choice. No count is shown if they can't be loaded. */
+    private fun loadPreviewCameras(place: Place, routes: List<Route>) {
+        if (!Settings.cameras.value) return
+        scope.launch {
+            try {
+                ensureCameras(withContext(Dispatchers.Default) {
+                    routes.flatMapTo(LinkedHashSet()) { Cameras.tiles(it.points, it.cumulativeM) }
+                })
+                val known = knownCameras.values.toList()
+                val found = withContext(Dispatchers.Default) { routes.map { Cameras.along(known, it.points, it.cumulativeM) } }
+                _preview.value?.let { if (it.place === place && it.routes === routes) _preview.value = it.copy(cameras = found) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // server busy or no signal: the drive itself tries again
+            }
+        }
+    }
+
+    /** Ticks off the cameras you go by and keeps the ones ahead up to date. */
+    private fun trackCameras(here: Point, r: Route) {
+        if (walking) return
+        // Turned off: drop the icons, but keep noting where you drive so turning it on counts the whole trip.
+        val on = Settings.cameras.value
+        if (!on && cameraJobRoute != null) clearCameras()
+        if ((_location.value?.accuracy ?: 0f) < 40) {
+            cameraTrip.move(knownCameras.values, here, r, routeAtM, onLine = offRouteCount == 0)
+            if (cameraTrip.route === r) _tripCameras.value = cameraTrip.ahead
+        }
+        if (!on) return
+        if (cameraJobRoute === r && (cameraJob?.isActive == true || camerasComplete || System.currentTimeMillis() < cameraRetryAt)) return
+        cameraJob?.cancel()
+        cameraJobRoute = r; camerasComplete = false
+        cameraJob = scope.launch {
+            try {
+                val tiles = withContext(Dispatchers.Default) { Cameras.tiles(r.points, r.cumulativeM) }
+                val loaded = cameraTiles.containsAll(tiles)
+                placeCameras(r, complete = loaded) // what we know already, right away
+                if (loaded) return@launch
+                ensureCameras(tiles)
+                placeCameras(r, complete = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                cameraRetryAt = System.currentTimeMillis() + 60_000
+            }
+        }
+    }
+
+    private suspend fun placeCameras(r: Route, complete: Boolean) {
+        val trip = cameraTrip
+        val known = knownCameras.values.toList(); val driven = trip.trail
+        val (onRoute, behind) = withContext(Dispatchers.Default) {
+            Cameras.along(known, r.points, r.cumulativeM) to Cameras.along(known, driven, Cameras.cumulative(driven))
+        }
+        if (_route.value !== r || trip !== cameraTrip) return
+        trip.place(r, onRoute, behind, routeAtM)
+        camerasComplete = complete
+        _tripCameras.value = trip.ahead
+    }
+
+    private fun cameraCount(): CameraCount? =
+        if (!Settings.cameras.value || walking || cameraTrip.route == null) null
+        else CameraCount(cameraTrip.passedCount, cameraTrip.ahead.size, camerasComplete)
+
+    /** What you turn at for the current step, e.g. LIGHT (null when it isn't clear-cut). */
+    private fun signalAtTurn(r: Route): SignalKind? {
+        if (signalRoute !== r || _signals.value.isEmpty()) return null
+        val cut = dev.austin.gamemaps.map.RouteTrim.locate(r.points, r.steps[stepIndex].location, routeIndex) ?: return null
+        return Signals.atTurn(_signals.value, routeAtM, metersAt(r, cut))
+    }
+
+    private fun metersAt(r: Route, cut: dev.austin.gamemaps.map.RouteTrim.Cut): Double {
+        val cum = r.cumulativeM
+        return cum[cut.segment] + cut.t * (cum[cut.segment + 1] - cum[cut.segment])
+    }
+
+    private fun updateTimeLeft(r: Route) {
+        val total = r.cumulativeM.lastOrNull() ?: return
+        val leftS = ((arrivalEpochMs - System.currentTimeMillis()) / 1000.0).coerceAtLeast(0.0)
+        val level = if (!RouteClient.hasTraffic || walking) TrafficLevel.UNKNOWN
+            else TimeLeft.level(leftS, TimeLeft.delayAhead(r, routeAtM))
+        _timeLeft.value = TimeLeft(Math.round(leftS / 60).toInt().coerceAtLeast(1), (total - routeAtM).coerceAtLeast(0.0), level)
     }
 
     /**
@@ -398,6 +649,7 @@ object NavState {
             d = distanceM(here, r.steps[stepIndex].location)
         }
         val arrived = stepIndex == r.steps.lastIndex && d < 30
+        _turnAt.value = signalAtTurn(r) // before the instruction, so voice and cards have it in time
         _instruction.value = if (arrived) "You have arrived" else r.steps[stepIndex].text
         if (arrived && !arrivedFired) {
             arrivedFired = true
@@ -408,7 +660,8 @@ object NavState {
                 clear(); ended = null
                 return
             }
-            val trip = TripSummary(destinationName, System.currentTimeMillis() - tripStartMs, tripMeters, tripTop)
+            val trip = TripSummary(destinationName, System.currentTimeMillis() - tripStartMs, tripMeters, tripTop,
+                cameraCount()?.takeIf { it.complete }?.passed)
             Stats.record(trip)
             Parking.save(here, auto = true)
             _arrived.tryEmit(trip)
@@ -427,6 +680,8 @@ object NavState {
         routeIndex = nearestIndex(r.points, here, (routeIndex - 5).coerceAtLeast(0),
             (routeIndex + 80).coerceAtMost(r.points.size))
         val i = routeIndex
+        routeAtM = dev.austin.gamemaps.map.RouteTrim.locate(r.points, here, i.coerceAtMost(r.points.size - 2))
+            ?.let { metersAt(r, it) } ?: r.cumulativeM[i]
         val now = System.currentTimeMillis()
         if (now - lastEtaUpdateMs > 20_000 && r.cumulativeM.isNotEmpty()) {
             lastEtaUpdateMs = now
@@ -447,10 +702,17 @@ object NavState {
         }?.lanes
 
         // Warn once about slowdowns coming up: ~1 mi ahead in town, ~2 mi at highway speed.
+        trackIncidents(routeAtM)
+        trackSignals(r)
+        trackCameras(here, r)
+        updateTimeLeft(r)
+
         val lookahead = if ((_location.value?.speed ?: 0f) > 20f) 3200.0 else 1600.0
         for (t in r.traffic) {
             val start = t.start.coerceIn(0, cum.lastIndex)
             if (start <= i) continue
+            // Construction and closures come from the incident feed instead (with an icon on the map).
+            if (incidentsLoaded && t.category in setOf("ROAD_WORK", "ROAD_CLOSURE")) continue
             val ahead = cum[start] - cum[i]
             if (ahead > lookahead) break
             val p = r.points[start]
@@ -473,6 +735,21 @@ object NavState {
         }
     }
 
+    /**
+     * Drops incidents you've passed, and calls out the next one once: about half a mile ahead in town,
+     * a mile at highway speed ("Right lane closed ahead in half a mile").
+     */
+    private fun trackIncidents(atM: Double) {
+        val list = _incidents.value
+        if (list.isEmpty()) return
+        val left = list.filter { it.atM > atM - 30.0 }
+        if (left.size != list.size) _incidents.value = left
+        val lookahead = if ((_location.value?.speed ?: 0f) > 20f) 1600.0 else 800.0
+        val next = left.firstOrNull { it.incident.id !in announcedIncidents && it.atM - atM in 0.0..lookahead } ?: return
+        announcedIncidents += next.incident.id
+        _alerts.tryEmit(Incidents.spoken(next.incident, spokenDistance(next.atM - atM)))
+    }
+
     /** Snapshot for the ride dashboard; null when not navigating. */
     fun liveTrip(): TripLive? {
         val r = _route.value ?: return null
@@ -493,6 +770,7 @@ object NavState {
             trafficDelayS = r.trafficDelayS,
             stops = _stops.value,
             progress = if (total > 0) (1 - remaining / total).toFloat().coerceIn(0f, 1f) else 0f,
+            cameras = cameraCount(),
         )
     }
 

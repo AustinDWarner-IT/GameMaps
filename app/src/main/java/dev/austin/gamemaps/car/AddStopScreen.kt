@@ -63,18 +63,7 @@ class AddStopScreen(carContext: CarContext, private val category: String? = null
         r.take(listLimit(carContext)).forEach { place ->
             items.addItem(Row.Builder().setTitle(place.name)
                 .apply { detail(place)?.let { addText(it) } }
-                .setOnClickListener {
-                    lifecycleScope.launch {
-                        try {
-                            val added = NavState.addStop(place)
-                            CarToast.makeText(carContext,
-                                if (added >= 1) "Stop added · +$added min" else "Stop added", CarToast.LENGTH_SHORT).show()
-                            screenManager.popToRoot()
-                        } catch (e: Exception) {
-                            CarToast.makeText(carContext, e.message ?: "Couldn't add stop", CarToast.LENGTH_LONG).show()
-                        }
-                    }
-                }.build())
+                .setOnClickListener { addStop(place) }.build())
         }
         @Suppress("DEPRECATION")
         return list.setSingleList(items.build()).build()

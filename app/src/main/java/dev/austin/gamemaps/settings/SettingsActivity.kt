@@ -75,7 +75,10 @@ class SettingsActivity : ThemedScreen() {
         header("Map")
         val m = card()
         toggle(m, "Show traffic$noKey", Settings.traffic); divider(m)
+        toggle(m, "Traffic lights & stop signs", Settings.signals, "Along your route, and \"at the light\" in turn directions"); divider(m)
+        toggle(m, "License plate cameras", Settings.cameras, "Flock and other mapped cameras on your route, and how many. No warnings"); divider(m)
         toggle(m, "3D driving view", Settings.drivingView, "Tilts and zooms in on your arrow while navigating"); divider(m)
+        toggle(m, "Eye-level view at turns", Settings.turnView, "Swoops down with 3D buildings coming up on a turn or exit"); divider(m)
         toggle(m, "North up", Settings.northUp, "Off = map turns with you"); divider(m)
         toggle(m, "Auto-zoom with speed", Settings.autoZoom)
 

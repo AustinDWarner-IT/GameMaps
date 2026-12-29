@@ -258,6 +258,93 @@ object ThemeArt {
         return bmp
     }
 
+    /** A little traffic light on a post. Same in every theme, so it's recognized at a glance. */
+    fun trafficLight(density: Float): Bitmap {
+        val w = 22 * density; val h = 50 * density
+        val bmp = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val cx = w / 2
+        p.color = 0xFF8A9199.toInt()
+        c.drawRect(cx - 1.5f * density, 38 * density, cx + 1.5f * density, h, p)
+        val box = android.graphics.RectF(3 * density, 1.5f * density, w - 3 * density, 39 * density)
+        p.color = 0xFF16181B.toInt(); c.drawRoundRect(box, 5 * density, 5 * density, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * density; p.color = 0xFFF2F2F2.toInt()
+        c.drawRoundRect(box, 5 * density, 5 * density, p)
+        p.style = Paint.Style.FILL
+        listOf(0xFFFF4B4B, 0xFFFFC928, 0xFF35D06A).forEachIndexed { i, color ->
+            p.color = color.toInt()
+            c.drawCircle(cx, (9 + i * 11.2f) * density, 4.2f * density, p)
+        }
+        return bmp
+    }
+
+    /** A stop sign on a post. */
+    fun stopSign(density: Float): Bitmap {
+        val w = 32 * density; val h = 46 * density
+        val bmp = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val cx = w / 2; val cy = 16 * density
+        p.color = 0xFF8A9199.toInt()
+        c.drawRect(cx - 1.5f * density, cy, cx + 1.5f * density, h, p)
+        p.color = 0xFFFFFFFF.toInt(); c.drawPath(poly(cx, cy, 16 * density, 8, 22.5f), p)
+        p.color = 0xFFC8202B.toInt(); c.drawPath(poly(cx, cy, 14 * density, 8, 22.5f), p)
+        p.color = 0xFFFFFFFF.toInt()
+        p.typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD)
+        p.textAlign = Paint.Align.CENTER; p.textSize = 9 * density
+        c.drawText("STOP", cx, cy - (p.descent() + p.ascent()) / 2f, p)
+        return bmp
+    }
+
+    /** License plate camera: a security camera in a violet ring (red and amber mean trouble on the road). */
+    fun plateCamera(density: Float): Bitmap {
+        val size = 34 * density
+        val bmp = Bitmap.createBitmap(size.toInt(), size.toInt(), Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val m = size / 2
+        fun u(v: Float) = v * density
+        p.color = 0xFF9B7BFF.toInt(); c.drawCircle(m, m, u(16f), p)
+        p.color = 0xFF17141F.toInt(); c.drawCircle(m, m, u(13.4f), p)
+        p.color = 0xFFFFFFFF.toInt()
+        // Wall mount and arm, then the body tipped down toward the road, with its lens.
+        c.drawRect(m - u(8.5f), m + u(0.5f), m - u(6.3f), m + u(8f), p)
+        c.drawRect(m - u(7f), m + u(3.6f), m - u(0.5f), m + u(5.6f), p)
+        c.drawRect(m - u(2.4f), m, m - u(0.3f), m + u(5.6f), p)
+        c.save()
+        c.rotate(14f, m, m - u(2.5f))
+        c.drawRoundRect(android.graphics.RectF(m - u(8.5f), m - u(6.3f), m + u(5.5f), m + u(1.3f)), u(1.8f), u(1.8f), p)
+        c.drawRect(m + u(5f), m - u(4.6f), m + u(8.4f), m - u(0.4f), p)
+        p.color = 0xFF9B7BFF.toInt(); c.drawCircle(m + u(2f), m - u(2.5f), u(1.7f), p)
+        c.restore()
+        return bmp
+    }
+
+    /**
+     * Road incident marker: the theme's card color with a ring that says how bad it is
+     * (red for closures, crashes, hazards and bad weather; amber for work zones and stalled cars).
+     */
+    fun incident(theme: MapTheme, kind: dev.austin.gamemaps.nav.IncidentKind, density: Float): Bitmap {
+        val size = (42 * density).toInt()
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val ring = if (kind.severe) 0xFFE5393B.toInt() else 0xFFFFA726.toInt()
+        val cx = size / 2f; val cy = size / 2f
+        // Soft glow, plate, ring, glyph.
+        p.color = (ring and 0x00FFFFFF) or 0x55000000
+        c.drawCircle(cx, cy, size / 2f, p)
+        p.color = theme.hud.card or 0xFF000000.toInt()
+        c.drawCircle(cx, cy, size / 2f - 5 * density, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 2.5f * density; p.color = ring
+        c.drawCircle(cx, cy, size / 2f - 5 * density, p)
+        p.style = Paint.Style.FILL; p.color = 0xFFFFFFFF.toInt()
+        p.textAlign = Paint.Align.CENTER; p.textSize = 17 * density
+        c.drawText(kind.glyph, cx, cy - (p.descent() + p.ascent()) / 2f, p)
+        return bmp
+    }
+
     /** Where you're going: purple waypoint blip / inked red X / gold quest marker. */
     fun destination(theme: MapTheme, density: Float): Bitmap {
         val size = (44 * density).toInt()

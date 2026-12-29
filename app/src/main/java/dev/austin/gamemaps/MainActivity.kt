@@ -217,6 +217,23 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 launch {
+                    // New trip: the line draws itself out and the camera swoops down behind you.
+                    NavState.tripStarted.collect { r ->
+                        val s = style; val m = map
+                        if (s == null || m == null) return@collect
+                        MapStyler.revealRoute(s, r)
+                        MapStyler.playIntro(m)
+                        if (!following) setFollowing(true)
+                        else NavState.location.value?.let { MapStyler.updatePlayer(s, m, it, NavState.heading, padding = camPadding()) }
+                    }
+                }
+                launch {
+                    // Construction, closures, crashes on the road ahead.
+                    NavState.incidents.collect { list -> style?.let { MapStyler.updateIncidents(it, list) } }
+                }
+                launch { NavState.signals.collect { list -> style?.let { MapStyler.updateSignals(it, list) } } }
+                launch { NavState.cameras.collect { list -> style?.let { MapStyler.updateCameras(it, list) } } }
+                launch {
                     // Stop reached/added: refresh markers (route may be unchanged).
                     NavState.stops.collect { style?.let { s -> MapStyler.updateRoute(s, NavState.route.value) } }
                 }
@@ -268,7 +285,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 launch {
-                    NavState.instruction.collect {
+                    NavState.guidance.collect {
                         if (it != null) HudAnim.swapText(instruction, it)
                         HudAnim.setShown(turnCard, it != null, dy = -16f)
                         HudAnim.fadeTo(findViewById(R.id.top_scrim), if (it != null || hasCompass()) 1f else 0f)
@@ -299,7 +316,12 @@ class MainActivity : ComponentActivity() {
                     NavState.alerts.collect { banner(it) }
                 }
                 launch {
-                    NavState.arrived.collect { showArrival(it) }
+                    NavState.arrived.collect { trip ->
+                        // Circle the destination while the arrival card is up.
+                        val s = style; val m = map; val dest = NavState.route.value?.points?.lastOrNull()
+                        if (s != null && m != null && dest != null && following) MapStyler.playArrival(s, m, dest)
+                        showArrival(trip)
+                    }
                 }
             }
         }
@@ -356,26 +378,19 @@ class MainActivity : ComponentActivity() {
     // --- Voice commands ---
 
     private fun onVoice(raw: String) {
-        val t = raw.lowercase().trim().trimEnd('.', '!', '?')
         val routing = NavState.route.value != null
         fun goSaved(p: Place?, key: String) {
             if (p != null) pick(p, setTarget = false) else { banner("Set your $key first"); startPicking(key) }
         }
-        when {
-            Regex("""^(?:(?:take me|go|navigate|drive|head|get me)\s+)?(?:to\s+)?(?:my\s+)?home$""").matches(t) -> goSaved(Places.home.value, "home")
-            Regex("""^(?:(?:take me|go|navigate|drive|head|get me)\s+)?(?:to\s+)?(?:my\s+)?work$""").matches(t) -> goSaved(Places.work.value, "work")
-            Regex("""^(?:cancel|end|stop)\s+(?:the\s+)?(?:route|navigation|navigating)$""").matches(t) -> { NavState.clear(); banner("Route ended") }
-            t.contains("faster route") -> findViewById<Button>(R.id.faster).takeIf { routing }?.performClick()
-            routing && (t.contains("stop") || t.contains("on the way") || t.contains("on my way") || t.contains("along")) -> {
-                val cat = mapOf(
-                    "gas" to "Gas", "fuel" to "Gas", "petrol" to "Gas", "food" to "Food", "eat" to "Food",
-                    "restaurant" to "Food", "coffee" to "Coffee", "cafe" to "Coffee", "charg" to "EV", "ev " to "EV",
-                    "parking" to "Parking", "grocer" to "Grocery", "supermarket" to "Grocery",
-                ).entries.firstOrNull { (k, _) -> "$t ".contains(k) }?.value
-                if (cat != null) { alongCategory = null; showStopPanel(); searchAlong(cat) }
-                else searchFor(t.replace(Regex("""^(?:add\s+)?(?:a\s+)?stop\s+(?:for|at)\s+"""), ""))
-            }
-            else -> searchFor(t.replace(Regex("""^(?:(?:navigate|take me|directions|drive|go|head|get me|find|search for|where is|show me)\s+)+(?:me\s+)?(?:to\s+)?(?:the\s+)?(?:(?:nearest|closest)\s+)?"""), ""))
+        when (val c = dev.austin.gamemaps.nav.VoiceCommand.parse(raw, routing)) {
+            dev.austin.gamemaps.nav.VoiceCommand.Home -> goSaved(Places.home.value, "home")
+            dev.austin.gamemaps.nav.VoiceCommand.Work -> goSaved(Places.work.value, "work")
+            dev.austin.gamemaps.nav.VoiceCommand.EndRoute -> { NavState.clear(); banner("Route ended") }
+            dev.austin.gamemaps.nav.VoiceCommand.Faster -> findViewById<Button>(R.id.faster).takeIf { routing }?.performClick()
+            is dev.austin.gamemaps.nav.VoiceCommand.AddStop ->
+                if (c.category != null) { alongCategory = null; showStopPanel(); searchAlong(c.category) }
+                else searchFor(c.query.orEmpty())
+            is dev.austin.gamemaps.nav.VoiceCommand.Search -> searchFor(c.query)
         }
     }
 
@@ -429,7 +444,8 @@ class MainActivity : ComponentActivity() {
         }
         val st = dev.austin.gamemaps.nav.Stats
         findViewById<TextView>(R.id.arrival_total).apply {
-            text = "🅿 Parking spot saved\nAll-time   ·   ${formatDistance(st.meters)}   ·   ${st.trips} trip${if (st.trips == 1) "" else "s"}   ·   " +
+            val cams = trip.cameras?.let { dev.austin.gamemaps.nav.Cameras.label(it).replace("No plate", "No mapped plate") + " passed\n" }.orEmpty()
+            text = cams + "🅿 Parking spot saved\nAll-time   ·   ${formatDistance(st.meters)}   ·   ${st.trips} trip${if (st.trips == 1) "" else "s"}   ·   " +
                 "top ${dev.austin.gamemaps.nav.displaySpeed(st.topSpeedMs)} ${unit.lowercase()}"
             typeface = plain; setTextColor(h.hint)
         }
@@ -507,6 +523,9 @@ class MainActivity : ComponentActivity() {
             curtain.animate().alpha(0f).setStartDelay(150).setDuration(500)
                 .withEndAction { curtain.visibility = View.GONE }.start()
             MapStyler.updateRoute(s, NavState.route.value)
+            MapStyler.updateIncidents(s, NavState.incidents.value)
+            MapStyler.updateSignals(s, NavState.signals.value)
+            MapStyler.updateCameras(s, NavState.cameras.value)
             NavState.location.value?.let {
                 MapStyler.updatePlayer(s, m, it, NavState.heading, padding = camPadding(), moveCamera = following)
             }
@@ -637,7 +656,8 @@ class MainActivity : ComponentActivity() {
         class Chip(val label: String, val strong: Boolean = false, val onLong: (() -> Unit)? = null, val onTap: () -> Unit)
         class Chips(val chips: List<Chip>) : Item()
         /** One way to get there in the route preview. */
-        class RouteChoice(val route: dev.austin.gamemaps.nav.Route, val selected: Boolean, val note: String?, val onTap: () -> Unit) : Item()
+        class RouteChoice(val route: dev.austin.gamemaps.nav.Route, val selected: Boolean, val note: String?,
+            val cameras: Int?, val onTap: () -> Unit) : Item()
         /** Full-width button (e.g. Start). */
         class Action(val label: String, val onTap: () -> Unit) : Item()
         class Row(
@@ -937,7 +957,7 @@ class MainActivity : ComponentActivity() {
                 slower >= 1 -> "+$slower min"
                 else -> null
             }
-            items += Item.RouteChoice(r, i == p.selected, note) { NavState.selectPreview(i) }
+            items += Item.RouteChoice(r, i == p.selected, note, p.cameras?.getOrNull(i)?.size) { NavState.selectPreview(i) }
         }
         if (p.routes.size == 1) items += Item.Hint("Only one sensible way there")
         items += Item.Action("▶  START") { startPreview() }
@@ -1095,6 +1115,12 @@ class MainActivity : ComponentActivity() {
                             setTextColor(h.hint); typeface = plain; textSize = 13.5f; maxLines = 1
                             ellipsize = android.text.TextUtils.TruncateAt.END
                         })
+                        item.cameras?.let { n ->
+                            col.addView(TextView(this@MainActivity).apply {
+                                text = dev.austin.gamemaps.nav.Cameras.label(n)
+                                setTextColor(h.hint); typeface = plain; textSize = 13.5f; maxLines = 1
+                            })
+                        }
                         addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                         item.note?.let { note ->
                             addView(TextView(this@MainActivity).apply {
@@ -1450,6 +1476,15 @@ class MainActivity : ComponentActivity() {
             showParkedCard()
             return true
         }
+        // A road incident shows what TomTom knows about it.
+        m.queryRenderedFeatures(
+            android.graphics.RectF(pt.x - r, pt.y - r, pt.x + r, pt.y + r), MapStyler.INCIDENT_LAYER,
+        ).firstOrNull()?.getStringProperty("id")?.let { id ->
+            val ri = NavState.incidents.value.firstOrNull { it.incident.id == id } ?: return@let
+            panelOrigin = android.graphics.PointF(pt.x, pt.y)
+            showIncidentCard(ri)
+            return true
+        }
         // Previewing routes: tap one of the faded lines to pick it.
         if (NavState.preview.value != null) {
             val hit = m.queryRenderedFeatures(
@@ -1483,6 +1518,42 @@ class MainActivity : ComponentActivity() {
             if (poiOpen == place) showPoiCard(place.copy(address = addr), label, animate = false)
         }
         return true
+    }
+
+    /** Details for a tapped construction / closure / crash marker. */
+    private fun showIncidentCard(ri: dev.austin.gamemaps.nav.RouteIncident) {
+        poiOpen = null
+        val inc = ri.incident
+        val lines = mutableListOf<Item>(Item.Header("${inc.kind.glyph}  ${inc.kind.label.uppercase()}", onClose = { closePanel() }))
+        inc.description.takeIf { it.isNotBlank() && !it.equals(inc.kind.label, ignoreCase = true) }?.let { lines += Item.Hint(it) }
+        when {
+            inc.from.isNotBlank() && inc.to.isNotBlank() -> lines += Item.Hint("${inc.from} → ${inc.to}")
+            inc.from.isNotBlank() -> lines += Item.Hint(inc.from)
+        }
+        val facts = listOfNotNull(
+            NavState.route.value?.cumulativeM?.let { cum ->
+                val here = NavState.location.value?.let { l ->
+                    cum.getOrNull(nearestRouteIndex(Point.fromLngLat(l.longitude, l.latitude)))
+                } ?: 0.0
+                (ri.atM - here).takeIf { it > 0 }?.let { "${formatDistance(it)} ahead" }
+            },
+            (inc.delayS / 60).takeIf { it >= 1 }?.let { "adds $it min" },
+            inc.endTime?.let { t ->
+                runCatching {
+                    val end = java.time.Instant.parse(t).atZone(java.time.ZoneId.systemDefault())
+                    "until " + end.format(java.time.format.DateTimeFormatter.ofPattern(
+                        if (end.toLocalDate() == java.time.LocalDate.now()) "h:mm a" else "MMM d, h:mm a", java.util.Locale.US))
+                }.getOrNull()
+            },
+        )
+        if (facts.isNotEmpty()) lines += Item.Hint(facts.joinToString(" · ").replaceFirstChar { it.uppercase() })
+        showPanel(lines)
+    }
+
+    /** Index of the route point nearest [p] (for "how far ahead" on cards). */
+    private fun nearestRouteIndex(p: Point): Int {
+        val pts = NavState.route.value?.points ?: return 0
+        return pts.indices.minByOrNull { SearchClient.distance(pts[it], p) } ?: 0
     }
 
     private fun showPoiCard(place: Place, label: String, animate: Boolean = true) {
@@ -1550,6 +1621,7 @@ class MainActivity : ComponentActivity() {
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
         if (fine == PackageManager.PERMISSION_GRANTED) {
             startLocation()
+            askMicOnce()
             return
         }
         val perms = mutableListOf(
@@ -1557,7 +1629,20 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.ACCESS_COARSE_LOCATION,
         )
         if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
+        if (!micAsked()) { perms += Manifest.permission.RECORD_AUDIO; markMicAsked() }
         permLauncher.launch(perms.toTypedArray())
+    }
+
+    private val micLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private fun micAsked() = getSharedPreferences("perms", MODE_PRIVATE).getBoolean("askedMic", false)
+    private fun markMicAsked() = getSharedPreferences("perms", MODE_PRIVATE).edit().putBoolean("askedMic", true).apply()
+
+    /** The car's 🎤 records through this app, so ask for the microphone here (once) rather than mid-drive. */
+    private fun askMicOnce() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return
+        if (micAsked()) return
+        markMicAsked()
+        micLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
     private fun startLocation() {

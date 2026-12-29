@@ -63,6 +63,7 @@ object Voice : TextToSpeech.OnInitListener {
 
     private fun onProgress(text: String?, d: Double?) {
         if (text == null) { lastText = null; return }
+        val spoken = Signals.phrase(text, NavState.turnAt.value) // "At the light, turn left..."
         val speed = NavState.location.value?.speed?.toDouble() ?: 0.0
         val nowM = max(60.0, speed * 5)    // ~5 s before the turn
         val nearM = max(400.0, speed * 20) // ~20 s before the turn
@@ -74,16 +75,16 @@ object Voice : TextToSpeech.OnInitListener {
                 d < nearM -> 1
                 else -> 0
             }
-            say(if (d != null && d >= nowM) "In ${spokenDistance(d)}, $text" else text)
+            say(if (d != null && d >= nowM) "In ${spokenDistance(d)}, $spoken" else spoken)
             return
         }
         if (d == null) return
         if (stage == 0 && d < nearM) {
             stage = 1
-            say("In ${spokenDistance(d)}, $text")
+            say("In ${spokenDistance(d)}, $spoken")
         } else if (stage <= 1 && d < nowM) {
             stage = 2
-            say(text)
+            say(spoken)
         }
     }
 

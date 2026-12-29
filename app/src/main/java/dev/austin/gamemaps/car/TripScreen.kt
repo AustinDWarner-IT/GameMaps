@@ -13,6 +13,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import dev.austin.gamemaps.nav.EtaShare
+import dev.austin.gamemaps.nav.Cameras
 import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.Places
 import dev.austin.gamemaps.nav.displaySpeed
@@ -61,6 +62,12 @@ class TripScreen(carContext: CarContext) : Screen(carContext) {
                     .addText(t.stops.firstOrNull()?.let { "Next stop: ${it.name}" } ?: "No stops")
                     .build())
             }
+        }
+        if (t != null && Settings.cameras.value) {
+            items.addItem(Row.Builder()
+                .setTitle("Plate cameras passed: ${Cameras.progress(t.cameras)}")
+                .addText("Ones mapped on OpenStreetMap; there may be more")
+                .build())
         }
         items.addItem(Row.Builder().setTitle("Options").setBrowsable(true)
             .setOnClickListener { screenManager.push(OptionsScreen(carContext)) }.build())

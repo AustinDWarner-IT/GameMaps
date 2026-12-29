@@ -42,7 +42,7 @@ class NavScreen(carContext: CarContext) : Screen(carContext) {
                     }
                 }
                 combine(
-                    NavState.instruction, NavState.distanceToNext, NavState.eta, Settings.metric.flow,
+                    NavState.guidance, NavState.distanceToNext, NavState.eta, Settings.metric.flow,
                 ) { t, d, e, _ ->
                     t to listOfNotNull(d?.let(::formatDistance), e).joinToString(" · ").ifBlank { null }
                 }
@@ -114,13 +114,21 @@ class NavScreen(carContext: CarContext) : Screen(carContext) {
                     .build()
             )
 
-        // Zoom lives on the map's own button strip (icon only) so the top strip has room for stops.
-        val mapStrip = ActionStrip.Builder().addAction(
-            Action.Builder()
-                .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_zoom)).build())
-                .setOnClickListener { renderer.toggleZoom() }
-                .build()
-        ).build()
+        // Voice search + zoom live on the map's own button strip (icon only): it's there with or
+        // without a route, and the top strip has no room left while navigating.
+        val mapStrip = ActionStrip.Builder()
+            .addAction(
+                Action.Builder()
+                    .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_mic)).build())
+                    .setOnClickListener { screenManager.push(VoiceSearchScreen(carContext)) }
+                    .build()
+            )
+            .addAction(
+                Action.Builder()
+                    .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_zoom)).build())
+                    .setOnClickListener { renderer.toggleZoom() }
+                    .build()
+            ).build()
         val builder = NavigationTemplate.Builder().setActionStrip(strip.build()).setMapActionStrip(mapStrip)
 
         text?.let { t ->

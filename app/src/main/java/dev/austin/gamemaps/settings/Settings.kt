@@ -68,8 +68,14 @@ object Settings {
     val traffic = toggle("traffic", true)
     val northUp = toggle("north_up", false)
     val autoZoom = toggle("auto_zoom", true)
+    /** Traffic lights and stop signs along the route, and "At the light, turn left". */
+    val signals = toggle("signals", true)
+    /** License plate cameras (Flock etc.) along the route, and how many. Shown only, never announced. */
+    val cameras = toggle("plate_cameras", true)
     /** Tilted, closer camera that looks down the road while navigating. */
     val drivingView = toggle("driving_view", true)
+    /** Coming up on a turn or exit: tilt all the way, swoop in, and raise the buildings (needs drivingView). */
+    val turnView = toggle("turn_view", true)
 
     // Starting a route
     /** Show the different ways there (and pick one) before driving. */

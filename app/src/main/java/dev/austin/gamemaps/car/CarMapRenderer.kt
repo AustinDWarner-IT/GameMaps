@@ -4,8 +4,10 @@ import android.app.Presentation
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import dev.austin.gamemaps.map.LanesView
 import dev.austin.gamemaps.map.SpeedView
+import dev.austin.gamemaps.map.TimeLeftView
 import kotlinx.coroutines.flow.combine
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -45,7 +47,7 @@ class CarMapRenderer(
     private var map: MapLibreMap? = null
     private var style: Style? = null
     private var scope: CoroutineScope? = null
-    private var zoomBias = 0.0
+    private var zoomBias = CAR_CLOSER
     private var surfaceW = 0
     private var surfaceH = 0
     /** Part of the surface not covered by the turn card / action strip (from the host). */
@@ -81,8 +83,15 @@ class CarMapRenderer(
         val d = pc.resources.displayMetrics.density
         val speed = SpeedView(pc).apply { setTheme(MapTheme.current); visibility = View.GONE }
         val lanes = LanesView(pc).apply { setTheme(MapTheme.current); visibility = View.GONE }
+        val time = TimeLeftView(pc).apply { setTheme(MapTheme.current); visibility = View.GONE }
+        // Time left sits on top of the speedometer: the car's own map buttons are on the other side.
+        val corner = LinearLayout(pc).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(time, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = (6 * d).toInt(); bottomMargin = (4 * d).toInt() })
+            addView(speed, LinearLayout.LayoutParams(-2, -2))
+        }
         val hud = FrameLayout(pc).apply {
-            addView(speed, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            addView(corner, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
                 leftMargin = (4 * d).toInt(); bottomMargin = (8 * d).toInt()
             })
             addView(lanes, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
@@ -93,7 +102,7 @@ class CarMapRenderer(
         // size the speedometer and lane arrows to the screen's short side.
         val shortDp = minOf(container.width, container.height) / d
         val hudScale = (shortDp / 420f).coerceIn(0.7f, 1.3f)
-        speed.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+        corner.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             v.pivotX = 0f; v.pivotY = v.height.toFloat(); v.scaleX = hudScale; v.scaleY = hudScale
         }
         lanes.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
@@ -103,7 +112,7 @@ class CarMapRenderer(
             addView(mv); addView(overlay); addView(hud)
         })
         carOverlay = overlay
-        carSpeed = speed; carLanes = lanes; carHud = hud
+        carSpeed = speed; carLanes = lanes; carTime = time; carHud = hud
         placeHud()
         mv.onCreate(null)
         mv.onStart()
@@ -144,6 +153,29 @@ class CarMapRenderer(
                     }
                 }
             }
+            sc.launch { NavState.incidents.collect { list -> style?.let { MapStyler.updateIncidents(it, list) } } }
+            sc.launch { NavState.signals.collect { list -> style?.let { MapStyler.updateSignals(it, list) } } }
+            sc.launch { NavState.cameras.collect { list -> style?.let { MapStyler.updateCameras(it, list) } } }
+            sc.launch {
+                NavState.timeLeft.combine(Settings.metric.flow) { t, _ -> t }.collect { t ->
+                    carTime?.apply { update(t); visibility = if (t != null) View.VISIBLE else View.GONE }
+                }
+            }
+            // New trip: line draws out, camera swoops down behind the arrow. Arrival: circle the destination.
+            sc.launch {
+                NavState.tripStarted.collect { r ->
+                    val s = style ?: return@collect; val mm = map ?: return@collect
+                    MapStyler.revealRoute(s, r)
+                    MapStyler.playIntro(mm)
+                    refresh()
+                }
+            }
+            sc.launch {
+                NavState.arrived.collect {
+                    val s = style ?: return@collect; val mm = map ?: return@collect
+                    NavState.route.value?.points?.lastOrNull()?.let { d -> MapStyler.playArrival(s, mm, d) }
+                }
+            }
             sc.launch { NavState.location.collect { refresh(); refreshSpeed() } }
             sc.launch { NavState.speedLimitKmh.collect { refreshSpeed() } }
             sc.launch { Settings.speedometer.flow.collect { refreshSpeed() } }
@@ -170,6 +202,7 @@ class CarMapRenderer(
     private var carOverlay: MapOverlayView? = null
     private var carSpeed: SpeedView? = null
     private var carLanes: LanesView? = null
+    private var carTime: TimeLeftView? = null
     private var carHud: FrameLayout? = null
 
     private fun refreshSpeed() {
@@ -196,12 +229,15 @@ class CarMapRenderer(
         val theme = MapTheme.current
         loadedTheme = theme
         carOverlay?.setTheme(theme)
-        carSpeed?.setTheme(theme); carLanes?.setTheme(theme)
+        carSpeed?.setTheme(theme); carLanes?.setTheme(theme); carTime?.setTheme(theme)
         style = null
         MapStyler.load(ctx, m, theme) { s ->
             style = s
             MapStyler.resetCamera(m)
             MapStyler.updateRoute(s, NavState.route.value)
+            MapStyler.updateIncidents(s, NavState.incidents.value)
+            MapStyler.updateSignals(s, NavState.signals.value)
+            MapStyler.updateCameras(s, NavState.cameras.value)
             refresh()
         }
     }
@@ -214,8 +250,9 @@ class CarMapRenderer(
         refresh()
     }
 
+    /** Zoom button: wider overview, or back to the usual close-in view. */
     fun toggleZoom() {
-        zoomBias = if (zoomBias == 0.0) -1.5 else 0.0
+        zoomBias = if (zoomBias == CAR_CLOSER) CAR_CLOSER - 1.5 else CAR_CLOSER
         refresh()
     }
 
@@ -223,7 +260,7 @@ class CarMapRenderer(
         val s = style; val m = map; val loc = NavState.location.value
         if (s != null && m != null && loc != null) {
             MapStyler.updatePlayer(s, m, loc, NavState.heading, zoomBias, padding(),
-                moveCamera = NavState.preview.value == null)
+                moveCamera = NavState.preview.value == null, highwayZoom = CAR_HIGHWAY_ZOOM)
         }
     }
 
@@ -248,8 +285,13 @@ class CarMapRenderer(
         scope?.cancel(); scope = null
         mapView?.apply { onPause(); onStop(); onDestroy() }
         mapView = null; map = null; style = null; loadedTheme = null; carOverlay = null
-        carSpeed = null; carLanes = null; carHud = null
+        carSpeed = null; carLanes = null; carTime = null; carHud = null
         presentation?.dismiss(); presentation = null
         virtualDisplay?.release(); virtualDisplay = null
     }
 }
+
+/** The truck screen sits a bit closer than the phone at every speed... */
+private const val CAR_CLOSER = 0.3
+/** ...and zooms out less on the highway (phone: 15.4). */
+private const val CAR_HIGHWAY_ZOOM = 15.9

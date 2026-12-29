@@ -11,6 +11,9 @@ import android.util.AttributeSet
 import android.view.View
 import android.view.animation.OvershootInterpolator
 import dev.austin.gamemaps.nav.LaneInfo
+import dev.austin.gamemaps.nav.TimeLeft
+import dev.austin.gamemaps.nav.TrafficLevel
+import dev.austin.gamemaps.nav.formatDistance
 import dev.austin.gamemaps.nav.displayLimit
 import dev.austin.gamemaps.nav.displaySpeed
 import dev.austin.gamemaps.settings.Settings
@@ -124,6 +127,55 @@ class SpeedView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
             p.textSize = 24 * dp
             c.drawText(l.toString(), left + w / 2, cy + 20 * dp, p)
         }
+    }
+}
+
+/**
+ * Time left on the drive (truck screen), filled green, yellow or red by the traffic still ahead.
+ * Without live traffic it stays in the theme's own colors rather than claiming the road is clear.
+ */
+class TimeLeftView(ctx: Context) : View(ctx) {
+    private val dp = resources.displayMetrics.density
+    private var theme = MapTheme.current
+    private var time = ""
+    private var dist = ""
+    private var traffic = TrafficLevel.UNKNOWN
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+
+    fun setTheme(t: MapTheme) { theme = t; requestLayout(); invalidate() }
+
+    fun update(t: TimeLeft?) {
+        t ?: return
+        val newTime = TimeLeft.format(t.minutes); val newDist = "${formatDistance(t.distanceM)} left"
+        if (newTime == time && newDist == dist && t.traffic == traffic) return
+        time = newTime; dist = newDist; traffic = t.traffic
+        contentDescription = "$time, $dist"
+        requestLayout(); invalidate()
+    }
+
+    private fun big() { p.typeface = faceFor(theme); p.textSize = 28 * dp }
+    private fun small() { p.typeface = faceFor(theme); p.textSize = 13 * dp }
+
+    override fun onMeasure(w: Int, h: Int) {
+        big(); val a = p.measureText(time)
+        small(); val b = p.measureText(dist)
+        setMeasuredDimension((maxOf(a, b, 70 * dp) + 28 * dp).toInt(), (62 * dp).toInt())
+    }
+
+    override fun onDraw(c: Canvas) {
+        val (fill, ink) = when (traffic) {
+            TrafficLevel.CLEAR -> 0xFF1B8A45.toInt() to Color.WHITE
+            TrafficLevel.SLOW -> 0xFFFFC928.toInt() to 0xFF1A1A1A.toInt()
+            TrafficLevel.HEAVY -> 0xFFD32F2F.toInt() to Color.WHITE
+            TrafficLevel.UNKNOWN -> withAlpha(theme.hud.card, 0xE6) to theme.hud.text
+        }
+        val r = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        val round = theme.hud.radiusDp.coerceIn(4f, 16f) * dp
+        p.color = fill
+        c.drawRoundRect(r, round, round, p)
+        p.color = ink
+        big(); c.drawText(time, width / 2f, 32 * dp, p)
+        small(); c.drawText(dist, width / 2f, 51 * dp, p)
     }
 }
 
