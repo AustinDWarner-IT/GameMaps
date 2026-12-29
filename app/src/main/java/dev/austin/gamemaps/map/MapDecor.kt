@@ -143,6 +143,17 @@ class CompassView @JvmOverloads constructor(
         requestLayout(); invalidate()
     }
 
+    private var weather: String? = null
+
+    /** Live weather line under the strip ("28° · LIGHT SNOW"); null hides it. */
+    fun setWeather(line: String?) {
+        if (line == weather) return
+        val resize = (line == null) != (weather == null)
+        weather = line
+        if (resize) requestLayout()
+        invalidate()
+    }
+
     /** [heading] = way you're facing; [mapBearing] = map rotation; [dest] = bearing to destination. */
     fun update(heading: Float, mapBearing: Float, dest: Float?) {
         this.heading = heading; this.mapBearing = mapBearing; destBearing = dest
@@ -151,7 +162,7 @@ class CompassView @JvmOverloads constructor(
 
     override fun onMeasure(wSpec: Int, hSpec: Int) {
         when (theme.compass) {
-            Compass.BAR -> setMeasuredDimension(MeasureSpec.getSize(wSpec), (38 * d).toInt())
+            Compass.BAR -> setMeasuredDimension(MeasureSpec.getSize(wSpec), ((38 + if (weather != null) 18 else 0) * d).toInt())
             Compass.ROSE -> setMeasuredDimension((76 * d).toInt(), (76 * d).toInt())
             Compass.NONE -> setMeasuredDimension(0, 0)
         }
@@ -166,7 +177,13 @@ class CompassView @JvmOverloads constructor(
     }
 
     private fun drawBar(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat(); val mid = h / 2f
+        val w = width.toFloat(); val h = 38 * d; val mid = h / 2f
+        weather?.let { line ->
+            text.textSize = 11 * d
+            text.letterSpacing = 0.16f
+            text.color = (0xCC shl 24) or (theme.hud.text and 0xFFFFFF)
+            c.drawText(line, w / 2, h + 12 * d, text)
+        }
         val gold = theme.hud.cardStroke or 0xFF000000.toInt()
         // Strip that fades out at both ends.
         p.style = Paint.Style.FILL

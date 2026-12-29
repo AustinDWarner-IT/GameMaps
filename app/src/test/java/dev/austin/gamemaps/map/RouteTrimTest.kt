@@ -72,4 +72,28 @@ class RouteTrimTest {
         val ahead = RouteTrim.ahead(road, here, RouteTrim.locate(road, here)!!)
         assertTrue(ahead.size < 2)
     }
+
+    // --- near / far pieces ---
+
+    private val long = List(501) { Point.fromLngLat(-96.8, 32.0 + it * 0.001) } // ~110 m a point, 55 km
+    private val cum = DoubleArray(long.size).also { for (i in 1 until long.size) it[i] = it[i - 1] + 110.54 }
+
+    @Test fun nearPieceIsShortAndMovesOnBeforeYouReachItsEnd() {
+        var split = -1; var changes = 0
+        for (seg in 0 until long.size - 1) {
+            val cut = RouteTrim.Cut(seg, 0.5, long[seg], 0.0)
+            val s = RouteTrim.split(cum, long.size, cut, split)
+            if (s != split) changes++
+            split = s
+            assertTrue(split > seg)
+            assertTrue(split == long.size - 1 || cum[split] - cum[seg] > 500)
+            assertTrue(cum[split] - cum[seg] < 5000)
+        }
+        assertTrue("$changes redraws", changes in 10..40)
+    }
+
+    @Test fun splitHandlesShortRoutesAndMissingDistances() {
+        assertEquals(road.size - 1, RouteTrim.split(DoubleArray(0), road.size, null, -1))
+        assertEquals(1, RouteTrim.split(doubleArrayOf(0.0, 40.0), 2, null, -1))
+    }
 }

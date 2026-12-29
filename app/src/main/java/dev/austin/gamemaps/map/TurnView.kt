@@ -7,12 +7,12 @@ package dev.austin.gamemaps.map
 object TurnView {
     /** Fully in eye-level view this far before the turn. */
     const val FULL_AT_M = 40.0
-    /** Extra tilt (on top of the 50° driving view; MapLibre tops out at 60°) and zoom at full effect. */
-    const val EXTRA_TILT = 10.0
+    /** Extra tilt (on top of the 55° driving view; MapLibre tops out at 60°) and zoom at full effect. */
+    const val EXTRA_TILT = 5.0
     const val EXTRA_ZOOM = 1.3
 
     /** Steps that aren't a decision point: no point swooping down for them. */
-    private val NOT_A_TURN = Regex("""^(?:continue|keep straight|go straight|straight|head|arrive|you have arrived|merge)\b""", RegexOption.IGNORE_CASE)
+    private val NOT_A_TURN = Regex("""^(?:continue|keep straight|go straight|straight|head|arrived?|you have arrived|merge)\b""", RegexOption.IGNORE_CASE)
 
     fun isTurn(instruction: String?): Boolean =
         !instruction.isNullOrBlank() && !NOT_A_TURN.containsMatchIn(instruction.trim())

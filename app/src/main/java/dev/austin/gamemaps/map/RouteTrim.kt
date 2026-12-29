@@ -37,6 +37,27 @@ object RouteTrim {
         return if (cut.segment == line.size - 2 && cut.t >= 1.0) emptyList() else listOf(cut.point) + rest
     }
 
+    /** The near piece reaches at least this far, and is cut a new end this far out. */
+    const val NEAR_MIN_M = 600.0
+    const val NEAR_M = 2500.0
+
+    /**
+     * Index where the near piece of the line ends. Keeps [current] while enough road is left before
+     * it, so the long far piece is only redrawn now and then; -1 picks a fresh one.
+     */
+    fun split(cumM: DoubleArray, points: Int, cut: Cut?, current: Int): Int {
+        val last = points - 1
+        if (cumM.size != points) return last
+        val at = if (cut == null) 0.0 else cumM[cut.segment] + cut.t * (cumM[cut.segment + 1] - cumM[cut.segment])
+        if (current in 1..last) {
+            val left = cumM[current] - at
+            if (left <= NEAR_M * 2 && (left >= NEAR_MIN_M || (current == last && left >= 0))) return current
+        }
+        var i = (cut?.segment ?: 0) + 1
+        while (i < last && cumM[i] - at < NEAR_M) i++
+        return i
+    }
+
     /** The first [meters] of [line] (for drawing a new route out from the car). */
     fun prefix(line: List<Point>, meters: Double): List<Point> {
         if (line.size < 2 || meters <= 0.0) return line.take(1)

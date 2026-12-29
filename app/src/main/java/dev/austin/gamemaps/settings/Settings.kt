@@ -53,6 +53,8 @@ object Settings {
 
     // Look
     val theme = choice("theme", "CITY")
+    /** Player marker: the theme's arrow or a vehicle (map/Vehicle.kt enum name). */
+    val vehicle = choice("vehicle", "ARROW")
 
     // Guidance
     val voice = toggle("voice", true)
@@ -76,6 +78,8 @@ object Settings {
     val drivingView = toggle("driving_view", true)
     /** Coming up on a turn or exit: tilt all the way, swoop in, and raise the buildings (needs drivingView). */
     val turnView = toggle("turn_view", true)
+    /** Live clouds, rain and snow on themes that support it (Nordic). */
+    val liveWeather = toggle("live_weather", true)
 
     // Starting a route
     /** Show the different ways there (and pick one) before driving. */

@@ -48,6 +48,16 @@ class CarMapRenderer(
     private var style: Style? = null
     private var scope: CoroutineScope? = null
     private var zoomBias = CAR_CLOSER
+    /** False while something else holds the camera (kept for Re-center). */
+    private var following = true
+    private var driver: dev.austin.gamemaps.map.MapDriver? = null
+    private var marker: dev.austin.gamemaps.map.VehicleMarkerView? = null
+
+    /** Called when the view leaves / returns to the default follow view (the map strip swaps Zoom for Re-center). */
+    var onViewChanged: (() -> Unit)? = null
+
+    /** Following the vehicle at the normal zoom. */
+    val isDefaultView: Boolean get() = following && zoomBias == CAR_CLOSER && CarHighlights.selected.value < 0
     private var surfaceW = 0
     private var surfaceH = 0
     /** Part of the surface not covered by the turn card / action strip (from the host). */
@@ -78,6 +88,7 @@ class CarMapRenderer(
         val mv = MapView(pres.context)
         // Map + the theme's texture overlay (paper / frost / vignette).
         val overlay = MapOverlayView(pres.context).apply { setTheme(MapTheme.current) }
+        val weather = dev.austin.gamemaps.weather.WeatherOverlayView(pres.context, inCar = true)
         // Speedometer + lane arrows sit inside the part of the screen the host leaves uncovered.
         val pc = pres.context
         val d = pc.resources.displayMetrics.density
@@ -108,8 +119,13 @@ class CarMapRenderer(
         lanes.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             v.pivotX = v.width / 2f; v.pivotY = 0f; v.scaleX = hudScale; v.scaleY = hudScale
         }
+        // The vehicle marker sits above the map and its texture, under the HUD: never hidden by a layer.
+        val mk = dev.austin.gamemaps.map.VehicleMarkerView(pc).apply {
+            setLook(MapTheme.current, dev.austin.gamemaps.map.Vehicle.current)
+        }
+        marker = mk
         pres.setContentView(FrameLayout(pc).apply {
-            addView(mv); addView(overlay); addView(hud)
+            addView(mv); addView(overlay); addView(weather); addView(mk); addView(hud)
         })
         carOverlay = overlay
         carSpeed = speed; carLanes = lanes; carTime = time; carHud = hud
@@ -125,6 +141,10 @@ class CarMapRenderer(
         scope = sc
         mv.getMapAsync { m ->
             map = m
+            weather.map = m
+            m.addOnCameraMoveListener { weather.invalidate() }
+            driver = dev.austin.gamemaps.map.MapDriver(m, mk, ::padding,
+                following = { following && CarHighlights.selected.value < 0 }, zoomBias = { zoomBias }, highwayZoom = CAR_HIGHWAY_ZOOM).also { it.start() }
             sc.launch {
                 NavState.route.combine(NavState.stops) { r, _ -> r }
                     .collect { r -> style?.let { MapStyler.updateRoute(it, r) } }
@@ -149,7 +169,6 @@ class CarMapRenderer(
                     } else if (framed != null) {
                         framed = null
                         MapStyler.resetCamera(mm)
-                        refresh()
                     }
                 }
             }
@@ -167,16 +186,32 @@ class CarMapRenderer(
                     val s = style ?: return@collect; val mm = map ?: return@collect
                     MapStyler.revealRoute(s, r)
                     MapStyler.playIntro(mm)
-                    refresh()
                 }
             }
             sc.launch {
                 NavState.arrived.collect {
-                    val s = style ?: return@collect; val mm = map ?: return@collect
-                    NavState.route.value?.points?.lastOrNull()?.let { d -> MapStyler.playArrival(s, mm, d) }
+                    val mm = map ?: return@collect
+                    NavState.route.value?.points?.lastOrNull()?.let { d -> MapStyler.playArrival(mm, d) }
                 }
             }
-            sc.launch { NavState.location.collect { refresh(); refreshSpeed() } }
+            sc.launch { NavState.location.collect { refreshSpeed() } }
+            sc.launch {
+                Settings.vehicle.flow.collect { marker?.setLook(MapTheme.current, dev.austin.gamemaps.map.Vehicle.current) }
+            }
+            // Places listed on the Nearby screen: markers, and the highlighted one framed on the map.
+            sc.launch {
+                CarHighlights.places.combine(CarHighlights.selected) { ps, sel -> ps to sel }.collect { (ps, sel) ->
+                    val st = style ?: return@collect
+                    MapStyler.updateNearby(st, ps, sel)
+                    val mm = map ?: return@collect
+                    val pick = ps.getOrNull(sel)
+                    if (pick != null) {
+                        MapStyler.lookAt(mm, pick.point, 15.5)
+                    } else if (ps.isEmpty()) {
+                        driver?.recenter()
+                    }
+                }
+            }
             sc.launch { NavState.speedLimitKmh.collect { refreshSpeed() } }
             sc.launch { Settings.speedometer.flow.collect { refreshSpeed() } }
             sc.launch {
@@ -187,8 +222,14 @@ class CarMapRenderer(
             sc.launch {
                 Settings.changed.collect {
                     style?.let { MapStyler.applySettings(it) }
-                    refresh()
                 }
+            }
+            sc.launch {
+                kotlinx.coroutines.flow.combine(dev.austin.gamemaps.weather.Weather.now, Settings.changed) { w, _ -> w }
+                    .collect { weather.refresh() }
+            }
+            sc.launch {
+                dev.austin.gamemaps.weather.Clouds.mosaic.collect { style?.let { MapStyler.updateClouds(it) } }
             }
             // Theme picked in Options (phone or car): reload the style when it changes.
             sc.launch { Settings.theme.flow.collect { if (MapTheme.current != loadedTheme) loadStyle() } }
@@ -230,15 +271,17 @@ class CarMapRenderer(
         loadedTheme = theme
         carOverlay?.setTheme(theme)
         carSpeed?.setTheme(theme); carLanes?.setTheme(theme); carTime?.setTheme(theme)
+        marker?.setLook(theme, dev.austin.gamemaps.map.Vehicle.current)
         style = null
         MapStyler.load(ctx, m, theme) { s ->
             style = s
+            driver?.style = s
             MapStyler.resetCamera(m)
             MapStyler.updateRoute(s, NavState.route.value)
             MapStyler.updateIncidents(s, NavState.incidents.value)
             MapStyler.updateSignals(s, NavState.signals.value)
             MapStyler.updateCameras(s, NavState.cameras.value)
-            refresh()
+            MapStyler.updateNearby(s, CarHighlights.places.value, CarHighlights.selected.value)
         }
     }
 
@@ -247,21 +290,21 @@ class CarMapRenderer(
     override fun onVisibleAreaChanged(visibleArea: Rect) {
         this.visibleArea = Rect(visibleArea)
         placeHud()
-        refresh()
     }
 
     /** Zoom button: wider overview, or back to the usual close-in view. */
     fun toggleZoom() {
         zoomBias = if (zoomBias == CAR_CLOSER) CAR_CLOSER - 1.5 else CAR_CLOSER
-        refresh()
+        onViewChanged?.invoke()
     }
 
-    private fun refresh() {
-        val s = style; val m = map; val loc = NavState.location.value
-        if (s != null && m != null && loc != null) {
-            MapStyler.updatePlayer(s, m, loc, NavState.heading, zoomBias, padding(),
-                moveCamera = NavState.preview.value == null, highwayZoom = CAR_HIGHWAY_ZOOM)
-        }
+    /** Back to following the vehicle at normal zoom. */
+    fun recenter() {
+        following = true
+        CarHighlights.selected.value = -1
+        zoomBias = CAR_CLOSER
+        map?.let { MapStyler.resetCamera(it) }
+        onViewChanged?.invoke()
     }
 
     /**
@@ -282,6 +325,7 @@ class CarMapRenderer(
     }
 
     private fun teardown() {
+        driver?.stop(); driver = null; marker = null
         scope?.cancel(); scope = null
         mapView?.apply { onPause(); onStop(); onDestroy() }
         mapView = null; map = null; style = null; loadedTheme = null; carOverlay = null
@@ -293,5 +337,5 @@ class CarMapRenderer(
 
 /** The truck screen sits a bit closer than the phone at every speed... */
 private const val CAR_CLOSER = 0.3
-/** ...and zooms out less on the highway (phone: 15.4). */
-private const val CAR_HIGHWAY_ZOOM = 15.9
+/** ...and never pulls back past this in the driving view (the phone goes out to 15.6 on the highway). */
+private const val CAR_HIGHWAY_ZOOM = 16.5

@@ -56,6 +56,13 @@ import org.maplibre.android.maps.Style
 
 class MainActivity : ComponentActivity() {
     private lateinit var mapView: MapView
+    /** Player marker drawn over the map, and the per-frame camera/marker/trail driver. */
+    private lateinit var marker: dev.austin.gamemaps.map.VehicleMarkerView
+    /** Live clouds / rain / snow on themes with live weather (Nordic). */
+    private lateinit var weatherView: dev.austin.gamemaps.weather.WeatherOverlayView
+    private var driver: dev.austin.gamemaps.map.MapDriver? = null
+    /** Turn-by-turn card shown instead of a second map while Android Auto is connected. */
+    private lateinit var companion: dev.austin.gamemaps.ui.CarCompanionView
     private var map: MapLibreMap? = null
     private var style: Style? = null
     private var locationAcquired = false
@@ -81,9 +88,27 @@ class MainActivity : ComponentActivity() {
 
         mapView = MapView(this)
         findViewById<FrameLayout>(R.id.map_container).addView(mapView)
+        // Marker above the map and its theme texture (so no layer can hide it), below the HUD.
+        marker = dev.austin.gamemaps.map.VehicleMarkerView(this).apply {
+            setLook(MapTheme.current, dev.austin.gamemaps.map.Vehicle.current)
+        }
+        val root = findViewById<FrameLayout>(R.id.root)
+        root.addView(marker, root.indexOfChild(findViewById(R.id.map_overlay)) + 1,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Weather sits over the theme texture, under the vehicle marker.
+        weatherView = dev.austin.gamemaps.weather.WeatherOverlayView(this)
+        root.addView(weatherView, root.indexOfChild(findViewById(R.id.map_overlay)) + 1,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        companion = dev.austin.gamemaps.ui.CarCompanionView(this, onEnd = { endRoute() }, onShowMap = { companionDismissed = true; showCompanion(false) })
+        root.addView(companion, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        companion.visibility = View.GONE
         mapView.onCreate(savedInstanceState)
         mapView.getMapAsync { m ->
             map = m
+            weatherView.map = m
+            m.addOnCameraMoveListener { weatherView.invalidate() }
+            driver = dev.austin.gamemaps.map.MapDriver(m, marker, padding = { camPadding() }, following = { following })
+                .also { if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) it.start() }
             // Any pan/zoom/fling by your finger pauses follow mode until Re-center.
             m.addOnCameraMoveStartedListener { reason ->
                 if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
@@ -198,11 +223,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    NavState.location.collect { loc ->
-                        val s = style; val m = map
-                        if (loc != null && s != null && m != null) {
-                            MapStyler.updatePlayer(s, m, loc, NavState.heading, padding = camPadding(), moveCamera = following)
-                        }
+                    NavState.location.collect {
                         updateCompass()
                         refreshSpeed()
                     }
@@ -223,8 +244,7 @@ class MainActivity : ComponentActivity() {
                         if (s == null || m == null) return@collect
                         MapStyler.revealRoute(s, r)
                         MapStyler.playIntro(m)
-                        if (!following) setFollowing(true)
-                        else NavState.location.value?.let { MapStyler.updatePlayer(s, m, it, NavState.heading, padding = camPadding()) }
+                        setFollowing(true)
                     }
                 }
                 launch {
@@ -298,11 +318,37 @@ class MainActivity : ComponentActivity() {
                 }
                 launch {
                     Settings.changed.collect {
-                        val s = style; val m = map; val loc = NavState.location.value
-                        if (s != null) MapStyler.applySettings(s)
-                        if (s != null && m != null && loc != null) {
-                            MapStyler.updatePlayer(s, m, loc, NavState.heading, padding = camPadding(), moveCamera = following)
-                        }
+                        style?.let { MapStyler.applySettings(it) }
+                    }
+                }
+                launch {
+                    combine(dev.austin.gamemaps.weather.Weather.now, Settings.changed) { w, _ -> w }.collect { w ->
+                        weatherView.refresh()
+                        findViewById<CompassView>(R.id.compass).setWeather(
+                            if (dev.austin.gamemaps.weather.Weather.enabled) w?.chip(Settings.metric.value) else null)
+                    }
+                }
+                launch {
+                    dev.austin.gamemaps.weather.Clouds.mosaic.collect { style?.let { MapStyler.updateClouds(it) } }
+                }
+                launch {
+                    Settings.vehicle.flow.collect { marker.setLook(MapTheme.current, dev.austin.gamemaps.map.Vehicle.current) }
+                }
+                launch {
+                    // Off route: new route from the road you're on, in the direction you're going.
+                    NavState.rerouting.collect { if (it) banner("Rerouting…") }
+                }
+                launch {
+                    // Android Auto connected: next turn + ETA card instead of a second map.
+                    dev.austin.gamemaps.nav.CarLink.connected.collect { on ->
+                        if (!on) companionDismissed = false
+                        showCompanion(on && !companionDismissed)
+                    }
+                }
+                launch {
+                    // A new route while connected brings the card back.
+                    NavState.route.collect { r ->
+                        if (r != null && dev.austin.gamemaps.nav.CarLink.connected.value) { companionDismissed = false; showCompanion(true) }
                     }
                 }
                 launch {
@@ -319,7 +365,7 @@ class MainActivity : ComponentActivity() {
                     NavState.arrived.collect { trip ->
                         // Circle the destination while the arrival card is up.
                         val s = style; val m = map; val dest = NavState.route.value?.points?.lastOrNull()
-                        if (s != null && m != null && dest != null && following) MapStyler.playArrival(s, m, dest)
+                        if (s != null && m != null && dest != null && following) MapStyler.playArrival(m, dest)
                         showArrival(trip)
                     }
                 }
@@ -477,7 +523,7 @@ class MainActivity : ComponentActivity() {
         if (card.visibility != View.VISIBLE) return
         card.animate().cancel()
         card.animate().alpha(0f).setStartDelay(0).setDuration(350).withEndAction { card.visibility = View.GONE }.start()
-        if (NavState.instruction.value == "You have arrived") NavState.clear()
+        if (NavState.justArrived) NavState.finishArrival()
     }
 
     private var loadedTheme: MapTheme? = null
@@ -490,13 +536,7 @@ class MainActivity : ComponentActivity() {
         if (following == on) return
         following = on
         HudAnim.setShown(findViewById(R.id.recenter), !on, dy = 12f)
-        if (on) {
-            val s = style; val m = map; val loc = NavState.location.value
-            m?.let { MapStyler.resetCamera(it) }
-            if (s != null && m != null && loc != null) {
-                MapStyler.updatePlayer(s, m, loc, NavState.heading, padding = camPadding())
-            }
-        }
+        if (on) map?.let { MapStyler.resetCamera(it) }
     }
 
     private fun loadStyle() {
@@ -516,8 +556,10 @@ class MainActivity : ComponentActivity() {
             if (curtain.visibility == View.VISIBLE) curtain.animate().alpha(0f).setDuration(400)
                 .withEndAction { curtain.visibility = View.GONE }.start()
         }, 3000)
+        marker.setLook(theme, dev.austin.gamemaps.map.Vehicle.current)
         MapStyler.load(this, m, theme) { s ->
             style = s
+            driver?.style = s
             MapStyler.resetCamera(m)
             curtain.animate().cancel()
             curtain.animate().alpha(0f).setStartDelay(150).setDuration(500)
@@ -526,9 +568,6 @@ class MainActivity : ComponentActivity() {
             MapStyler.updateIncidents(s, NavState.incidents.value)
             MapStyler.updateSignals(s, NavState.signals.value)
             MapStyler.updateCameras(s, NavState.cameras.value)
-            NavState.location.value?.let {
-                MapStyler.updatePlayer(s, m, it, NavState.heading, padding = camPadding(), moveCamera = following)
-            }
         }
     }
 
@@ -1411,11 +1450,8 @@ class MainActivity : ComponentActivity() {
         applyOrientation()
         // Map view resized: re-frame the camera on you.
         findViewById<View>(R.id.root).post {
-            val s = style; val m = map; val loc = NavState.location.value
-            if (s != null && m != null && loc != null && following) {
-                MapStyler.resetCamera(m)
-                MapStyler.updatePlayer(s, m, loc, NavState.heading, padding = camPadding())
-            }
+            val m = map
+            if (m != null && following) MapStyler.resetCamera(m)
         }
     }
 
@@ -1613,7 +1649,7 @@ class MainActivity : ComponentActivity() {
     /** Push the player arrow below center so you see more road ahead (and clear the turn card). */
     /** Arrow a bit below center; lower still in the driving view so you see more road ahead. */
     private fun camPadding(): DoubleArray? = mapView.height.takeIf { it > 0 }?.let {
-        val driving = Settings.drivingView.value && NavState.route.value != null
+        val driving = driver?.driving ?: (Settings.drivingView.value && NavState.route.value != null)
         doubleArrayOf(0.0, it * (if (driving) 0.42 else 0.25), 0.0, 0.0)
     }
 
@@ -1645,23 +1681,53 @@ class MainActivity : ComponentActivity() {
         micLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    /**
+     * GPS runs while the app is on screen. In the background it keeps running only while a route
+     * is active or Android Auto is connected (those hold the service themselves).
+     */
     private fun startLocation() {
         if (locationAcquired) return
         locationAcquired = true
         LocationService.acquire(this)
     }
 
-    override fun onStart() { super.onStart(); mapView.onStart() }
+    private fun stopLocation() {
+        if (!locationAcquired) return
+        locationAcquired = false
+        LocationService.release(this)
+    }
+
+    /** Swapped "Show map" off the companion card for this connection. */
+    private var companionDismissed = false
+
+    private fun showCompanion(show: Boolean) {
+        companion.setTheme(MapTheme.current)
+        HudAnim.setShown(companion, show, dy = 0f)
+        // No point drawing a second map under the card.
+        if (show) driver?.stop() else if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) driver?.start()
+    }
+
+    override fun onStart() {
+        super.onStart(); mapView.onStart()
+        if (companion.visibility != View.VISIBLE) driver?.start()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            startLocation()
+        }
+    }
     override fun onResume() { super.onResume(); mapView.onResume() }
     override fun onPause() { mapView.onPause(); super.onPause() }
-    override fun onStop() { mapView.onStop(); super.onStop() }
+    override fun onStop() {
+        driver?.stop()
+        stopLocation()
+        mapView.onStop(); super.onStop()
+    }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState); mapView.onSaveInstanceState(outState)
     }
     override fun onDestroy() {
         mapView.onDestroy()
-        if (locationAcquired && !isChangingConfigurations) LocationService.release(this)
+        stopLocation()
         super.onDestroy()
     }
 }

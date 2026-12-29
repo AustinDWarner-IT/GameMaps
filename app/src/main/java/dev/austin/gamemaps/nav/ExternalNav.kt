@@ -97,6 +97,19 @@ object ExternalNav {
             coordsIn(q)?.let { (p, l) -> return Target.Coords(p, l ?: name) }
             return Target.Query(q)
         }
+        // /maps/search/<query>  and  /maps/dir/<from>/<to>  (last stop is the destination)
+        Regex("""/maps/search/([^/@?]+)""").find(dec)?.groupValues?.get(1)?.replace('+', ' ')?.let { q ->
+            coordsIn(q)?.let { (p, l) -> return Target.Coords(p, l) }
+            return Target.Query(q)
+        }
+        Regex("""/maps/dir/((?:[^/@?]*/)*[^/@?]+)""").find(dec)?.groupValues?.get(1)
+            ?.split('/')?.lastOrNull { it.isNotBlank() }?.replace('+', ' ')?.let { q ->
+                coordsIn(q)?.let { (p, l) -> return Target.Coords(p, l) }
+                return Target.Query(q)
+            }
+        Regex("""[?&]ll=(-?\d+\.\d+),(-?\d+\.\d+)""").find(dec)?.let {
+            return Target.Coords(Point.fromLngLat(it.groupValues[2].toDouble(), it.groupValues[1].toDouble()), name)
+        }
         if (name != null) return Target.Query(name)
         Regex("""@(-?\d+\.\d+),(-?\d+\.\d+)""").find(dec)?.let {
             return Target.Coords(Point.fromLngLat(it.groupValues[2].toDouble(), it.groupValues[1].toDouble()), null)

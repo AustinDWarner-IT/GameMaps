@@ -39,9 +39,23 @@ class LocationService : Service() {
                 this, 1, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             )
             lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let(NavState::onLocation)
-            lm.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper()
-            )
+            // As fast as the GNSS chip will go (100 ms asked; most phones give 1-10 Hz), high accuracy.
+            // The motion engine dead-reckons between fixes at 60 fps either way.
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    android.location.LocationRequest.Builder(FIX_INTERVAL_MS)
+                        .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
+                        .setMinUpdateIntervalMillis(FIX_INTERVAL_MS)
+                        .setMinUpdateDistanceMeters(0f)
+                        .build(),
+                    mainExecutor, listener,
+                )
+            } else {
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER, FIX_INTERVAL_MS, 0f, listener, Looper.getMainLooper()
+                )
+            }
             running = true
         } catch (_: SecurityException) {
             stopSelf()
@@ -97,6 +111,7 @@ class LocationService : Service() {
 
     companion object {
         private const val CHANNEL = "nav"
+        private const val FIX_INTERVAL_MS = 100L
         private const val ACTION_END = "dev.austin.gamemaps.END_ROUTE"
         private var clients = 0
         @Volatile private var running = false
@@ -115,6 +130,20 @@ class LocationService : Service() {
                     // Background-start restrictions: open the phone app once to kick it off.
                 }
             }
+        }
+
+        private var navHeld = false
+
+        /**
+         * A route being driven keeps the service (and its notification) up even with the phone
+         * screen off and no car. When the route ends or you arrive it lets go, and the service
+         * stops unless the phone app or the car still needs GPS.
+         */
+        @Synchronized
+        fun setNavigating(ctx: Context, on: Boolean) {
+            if (on == navHeld) return
+            navHeld = on
+            if (on) acquire(ctx) else release(ctx)
         }
 
         @Synchronized
