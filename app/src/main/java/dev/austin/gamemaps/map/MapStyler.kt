@@ -243,9 +243,9 @@ object MapStyler {
         }
     }
 
-    /** Re-apply user options that live in the style (call again when Settings.changed fires). */
     /**
-     * Buildings that rise up in the eye-level turn view (hidden the rest of the time).
+     * Buildings that rise up in the eye-level turn view (hidden the rest of the time, unless
+     * "3D buildings" is on).
      * Same color as the theme's flat buildings, a touch lighter so dark themes still show them.
      */
     private fun addBuildings3d(style: Style) {
@@ -271,8 +271,9 @@ object MapStyler {
         if (style.getLayer("road-label") != null) style.addLayerBelow(layer, "road-label") else style.addLayer(layer)
     }
 
-    /** Raise (0..1 of the way) or flatten the 3D buildings. */
-    internal fun setBuildings3d(style: Style, amount: Double) {
+    /** Raise (0..1 of the way) or flatten the 3D buildings. Always up when the option is on. */
+    internal fun setBuildings3d(style: Style, turn: Double) {
+        val amount = if (Settings.buildings3d.value) 1.0 else turn
         val layer = style.getLayer(BUILDINGS_3D) ?: return
         layer.setProperties(
             org.maplibre.android.style.layers.PropertyFactory.fillExtrusionOpacity((0.9 * amount).toFloat()),
@@ -280,7 +281,9 @@ object MapStyler {
         )
     }
 
+    /** Re-apply user options that live in the style (call again when Settings.changed fires). */
     fun applySettings(style: Style) {
+        setBuildings3d(style, 0.0)
         style.getLayer(TRAFFIC_LAYER)?.setProperties(
             visibility(if (Settings.traffic.value) Property.VISIBLE else Property.NONE)
         )

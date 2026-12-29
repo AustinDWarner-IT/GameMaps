@@ -22,6 +22,7 @@ import dev.austin.gamemaps.nav.NavState
 import dev.austin.gamemaps.nav.formatDistance
 import dev.austin.gamemaps.settings.Settings
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -43,6 +44,15 @@ class NavScreen(carContext: CarContext) : Screen(carContext) {
                 launch {
                     NavState.rerouting.collect { on ->
                         if (on) CarToast.makeText(carContext, "Rerouting…", CarToast.LENGTH_SHORT).show()
+                    }
+                }
+                launch {
+                    // Trip summary on the car screen when you get there.
+                    NavState.arrived.collect { trip ->
+                        delay(6_000) // let the camera circle the destination first
+                        if (NavState.route.value != null && !NavState.justArrived) return@collect // already off again
+                        screenManager.popToRoot()
+                        screenManager.push(ArrivalScreen(carContext, trip))
                     }
                 }
                 launch {

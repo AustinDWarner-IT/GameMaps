@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 import org.maplibre.geojson.Point
 
 /** Typed search on the car screen. Parked only (Android Auto blocks the keyboard while moving anyway). */
-class SearchScreen(carContext: CarContext) : Screen(carContext) {
+class SearchScreen(carContext: CarContext, private val forStop: Boolean = false) : Screen(carContext) {
     private var hits: List<Place> = emptyList()
     private var typing: Job? = null
 
@@ -28,21 +28,37 @@ class SearchScreen(carContext: CarContext) : Screen(carContext) {
         hits.take(listLimit(carContext)).forEach { p ->
             items.addItem(
                 Row.Builder().setTitle(p.name).apply { detail(p)?.let { addText(it) } }
-                    .setOnClickListener { screenManager.push(NearbyScreen(carContext, p.name)) }
+                    .setOnClickListener {
+                        if (forStop) addAsStop(p) else screenManager.push(NearbyScreen(carContext, p.name))
+                    }
                     .build()
             )
         }
         SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
             override fun onSearchTextChanged(searchText: String) = search(searchText, debounce = true)
             override fun onSearchSubmitted(searchText: String) {
+                if (forStop) { search(searchText, debounce = false); return }
                 if (searchText.isNotBlank()) screenManager.push(NearbyScreen(carContext, searchText.trim()))
             }
         })
             .setHeaderAction(Action.BACK)
-            .setSearchHint("Place or address")
+            .setSearchHint(if (forStop) "Add a stop: place or address" else "Place or address")
             .setShowKeyboardByDefault(true)
             .setItemList(items.build())
             .build()
+    }
+
+    private fun addAsStop(p: Place) {
+        lifecycleScope.launch {
+            try {
+                val added = NavState.addStop(p)
+                androidx.car.app.CarToast.makeText(carContext,
+                    if (added >= 1) "Stop added · +$added min" else "Stop added", androidx.car.app.CarToast.LENGTH_SHORT).show()
+                screenManager.popToRoot()
+            } catch (e: Exception) {
+                androidx.car.app.CarToast.makeText(carContext, e.message ?: "Couldn't add stop", androidx.car.app.CarToast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun search(text: String, debounce: Boolean) {

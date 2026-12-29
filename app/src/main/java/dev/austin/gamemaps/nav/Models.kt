@@ -45,7 +45,11 @@ data class TripSummary(
     val cameras: Int? = null,
     /** When it ended: also the name of its replay (0 = still driving). */
     val endedAt: Long = 0,
-)
+    /** Stops made on the way. */
+    val stops: Int = 0,
+) {
+    val avgSpeedMs: Double get() = if (durationMs > 0) distanceM / (durationMs / 1000.0) else 0.0
+}
 
 /** Lane layout for route points [start, end] (TomTom only). */
 data class LaneSection(val start: Int, val end: Int, val lanes: List<LaneInfo>)

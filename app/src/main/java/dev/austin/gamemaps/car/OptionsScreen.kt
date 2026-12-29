@@ -20,6 +20,7 @@ class OptionsScreen(carContext: CarContext) : Screen(carContext) {
         "Voice guidance" to Settings.voice,
         "3D driving view" to Settings.drivingView,
         "Eye-level view at turns" to Settings.turnView,
+        "3D buildings all the time" to Settings.buildings3d,
         "Keep map clear of turn card" to Settings.carClearOfCard,
         "Arrow near bottom" to Settings.carArrowLow,
         "Show traffic" to Settings.traffic,
@@ -61,7 +62,15 @@ class OptionsScreen(carContext: CarContext) : Screen(carContext) {
                 .setOnClickListener { screenManager.push(VehicleScreen(carContext)) }
                 .build()
         )
-        options.take((limit - 2).coerceAtLeast(0)).forEach { (title, s) ->
+        // Tap to nudge the arrow left/right, for wide screens where it looks off-center.
+        list.addItem(
+            Row.Builder()
+                .setTitle("Arrow position")
+                .addText(Settings.carCenterLabel())
+                .setOnClickListener { Settings.cycleCarCenter(); invalidate() }
+                .build()
+        )
+        options.take((limit - 3).coerceAtLeast(0)).forEach { (title, s) ->
             list.addItem(
                 Row.Builder()
                     .setTitle(title)

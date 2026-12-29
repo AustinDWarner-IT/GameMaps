@@ -56,12 +56,13 @@ class TripScreen(carContext: CarContext) : Screen(carContext) {
                 .setTitle("Driving ${minutes(t.elapsedMs)} · ${formatDistance(t.drivenM)}")
                 .addText("Avg ${displaySpeed(t.avgSpeedMs)} $unit · top ${displaySpeed(t.topSpeedMs)} $unit")
                 .build())
-            if (t.trafficDelayS >= 60 || t.stops.isNotEmpty()) {
-                items.addItem(Row.Builder()
-                    .setTitle(if (t.trafficDelayS >= 60) "Traffic +${(t.trafficDelayS / 60).toInt()} min" else "Traffic clear")
-                    .addText(t.stops.firstOrNull()?.let { "Next stop: ${it.name}" } ?: "No stops")
-                    .build())
-            }
+            // One row for stops and traffic: cars allow six rows, and Options has to fit.
+            val delay = if (t.trafficDelayS >= 60) "Traffic +${(t.trafficDelayS / 60).toInt()} min" else null
+            if (t.stops.isNotEmpty()) {
+                items.addItem(Row.Builder().setTitle("Stops (${t.stops.size}): change or reorder").setBrowsable(true)
+                    .addText(listOfNotNull("Next: ${t.stops.first().name}", delay).joinToString(" · "))
+                    .setOnClickListener { screenManager.push(StopsScreen(carContext)) }.build())
+            } else if (delay != null) items.addItem(Row.Builder().setTitle(delay).addText("No stops").build())
         }
         t?.weather?.let { w ->
             items.addItem(Row.Builder().setTitle(w.substringBefore("  ·")).addText(w.substringAfter("·  ").replaceFirstChar { it.uppercase() }).build())
@@ -101,8 +102,11 @@ class EtaConfirmScreen(carContext: CarContext) : Screen(carContext) {
             .setTitle("Text $name?")
             .setHeaderAction(Action.BACK)
             .addAction(Action.Builder().setTitle("Send").setFlags(Action.FLAG_PRIMARY).setOnClickListener {
-                val ok = EtaShare.send(carContext, msg)
-                CarToast.makeText(carContext, if (ok) "Sent to $name" else "Couldn't send", CarToast.LENGTH_LONG).show()
+                val ctx = carContext
+                val tried = EtaShare.send(ctx, msg) { fail ->
+                    CarToast.makeText(ctx, if (fail == null) "Sent to $name" else "Text not sent: $fail", CarToast.LENGTH_LONG).show()
+                }
+                if (!tried) CarToast.makeText(ctx, "Couldn't send. Check texting in Saved places on your phone", CarToast.LENGTH_LONG).show()
                 screenManager.pop()
             }.build())
             .addAction(Action.Builder().setTitle("Cancel").setOnClickListener { screenManager.pop() }.build())

@@ -49,6 +49,9 @@ object Motion {
     private var fixRouteIndex = -1
     private var fixRouteT = 0.0
     private var holdS = NORMAL_HOLD_S
+    private var yawRate = 0.0
+    private var prevHeading = Double.NaN
+    private var lastFixNs = 0L
 
     // Correction being eased out: drawn position minus predicted position at the moment of the fix.
     private var corrLat = 0.0
@@ -104,10 +107,21 @@ object Motion {
         fixLat = snap.lat; fixLon = snap.lon; fixNs = now; fixSpeed = speed
         if (speed > 1.0) fixHeading = heading
         fixRoute = route
-        if (route != null && snap.onRoute) {
-            val pr = Geo.project(snap.lat, snap.lon, route.points)
-            fixRouteIndex = pr?.index ?: -1; fixRouteT = pr?.t ?: 0.0
-        } else fixRouteIndex = -1
+        // Turning rate from the last two fixes, so between fixes the vehicle follows the curve of a
+        // turn or turnaround instead of shooting straight ahead and snapping back.
+        // Measured over at least 0.4 s so 10 Hz heading noise doesn't read as turning.
+        val dtFix = if (lastFixNs == 0L) 0.0 else (now - lastFixNs) / 1e9
+        val newHeading = if (speed > 1.0) heading else fixHeading
+        if (speed <= 2.0 || dtFix > 2.5 || prevHeading.isNaN()) {
+            yawRate = 0.0; prevHeading = newHeading; lastFixNs = now
+        } else if (dtFix >= 0.4) {
+            val r = Geo.angleDiff(newHeading, prevHeading) / dtFix
+            yawRate = if (kotlin.math.abs(r) < 3.0) 0.0 else (yawRate * 0.3 + r * 0.7).coerceIn(-45.0, 45.0)
+            prevHeading = newHeading; lastFixNs = now
+        }
+
+        fixRouteIndex = if (route != null && snap.onRoute && snap.routeIndex >= 0) snap.routeIndex else -1
+        fixRouteT = snap.routeT
 
         if (drawn == null || Geo.distance(drawn.lat, drawn.lon, snap.lat, snap.lon) > 80.0) {
             corrLat = 0.0; corrLon = 0.0 // first fix or a real jump: go straight there
@@ -136,6 +150,19 @@ object Motion {
         val adv = if (onRouteNow) Geo.advance(r!!.points, fixRouteIndex, fixRouteT, dist) else null
         if (adv != null) {
             lat = adv[0]; lon = adv[1]; along = adv[2]; ri = adv[3].toInt(); rt = adv[4]
+        } else if (yawRate != 0.0 && coast > 0) {
+            // Arc: integrate heading = h0 + rate*t in small steps (only the first 1.5 s; then straight).
+            val turnS = min(coast, 1.5)
+            val steps = 6
+            var la = fixLat; var lo = fixLon
+            for (k in 0 until steps) {
+                val tMid = (k + 0.5) * turnS / steps
+                val o = Geo.offset(la, lo, fixHeading + yawRate * tMid, fixSpeed * turnS / steps)
+                la = o[0]; lo = o[1]
+            }
+            along = Geo.norm(fixHeading + yawRate * turnS)
+            if (coast > turnS) { val o = Geo.offset(la, lo, along, fixSpeed * (coast - turnS)); la = o[0]; lo = o[1] }
+            lat = la; lon = lo
         } else {
             val o = Geo.offset(fixLat, fixLon, fixHeading, dist)
             lat = o[0]; lon = o[1]
@@ -147,7 +174,7 @@ object Motion {
         lat += corrLat * k; lon += corrLon * k
 
         // Low-pass the heading toward the road / course direction; hold it while stopped.
-        val target = if (adv != null && fixSpeed > 1.0) along else fixHeading
+        val target = if ((adv != null || yawRate != 0.0) && fixSpeed > 1.0) along else fixHeading
         val frameDt = if (lastFrameNs == 0L) 0.016 else ((now - lastFrameNs) / 1e9).coerceIn(0.0, 0.1)
         lastFrameNs = now
         shownHeading = when {

@@ -83,6 +83,7 @@ class SettingsActivity : ThemedScreen() {
         toggle(m, "Weather on your route", Settings.routeWeather, "Rain, snow, ice, storms and fog where you'll be when you get there"); divider(m)
         toggle(m, "3D driving view", Settings.drivingView, "Tilts and zooms in on your arrow while navigating"); divider(m)
         toggle(m, "Eye-level view at turns", Settings.turnView, "Swoops down with 3D buildings coming up on a turn or exit"); divider(m)
+        toggle(m, "3D buildings all the time", Settings.buildings3d, "Off = they only rise at turns and when you arrive"); divider(m)
         toggle(m, "North up", Settings.northUp, "Off = map turns with you"); divider(m)
         toggle(m, "Live weather", Settings.liveWeather, "Nordic: real clouds, rain and snow drawn over the map where you are"); divider(m)
         toggle(m, "Auto-zoom with speed", Settings.autoZoom)
@@ -100,7 +101,10 @@ class SettingsActivity : ThemedScreen() {
         header("Car screen")
         val c = card()
         toggle(c, "Keep map clear of turn card", Settings.carClearOfCard, "Centers the map in the uncovered area"); divider(c)
-        toggle(c, "Arrow near bottom", Settings.carArrowLow, "See more road ahead")
+        toggle(c, "Arrow near bottom", Settings.carArrowLow, "See more road ahead"); divider(c)
+        row(c, "Arrow position: ${Settings.carCenterLabel()}", "Tap to cycle. Use this if the map looks off-center on your car's screen", icon = "↔") {
+            Settings.cycleCarCenter(); render(animate = false)
+        }
 
         header("Phone")
         val ph = card()
@@ -262,7 +266,7 @@ class SettingsActivity : ThemedScreen() {
                 }
                 contentDescription = v.label
                 addView(android.widget.ImageView(this@SettingsActivity).apply {
-                    setImageBitmap(dev.austin.gamemaps.map.VehicleArt.bitmap(v, theme, dp))
+                    setImageBitmap(dev.austin.gamemaps.map.VehicleArt.bitmap(this@SettingsActivity, v, theme, dp))
                     scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                 }, LinearLayout.LayoutParams(px(56f), px(56f)))
                 addView(TextView(this@SettingsActivity).apply {

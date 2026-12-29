@@ -46,7 +46,7 @@ class VehicleMarkerView(ctx: Context) : View(ctx) {
     init { isClickable = false; isFocusable = false }
 
     fun setLook(theme: MapTheme, vehicle: Vehicle) {
-        bmp = VehicleArt.bitmap(vehicle, theme, resources.displayMetrics.density)
+        bmp = VehicleArt.bitmap(context, vehicle, theme, resources.displayMetrics.density)
         invalidate()
     }
 
@@ -260,7 +260,8 @@ class MapDriver(
             toTurn < TurnView.startM(speed)
         ) turnStart = TurnView.startM(speed)
         val now = if (on) TurnView.amount(toTurn, turnStart, instruction) else 0.0
-        if (now != eye) style?.takeIf { it.isFullyLoaded }?.let { MapStyler.setBuildings3d(it, now); eye = now }
+        val up = if (Settings.buildings3d.value) 1.0 else now // kept up all the time, or just for turns
+        if (up != eye) style?.takeIf { it.isFullyLoaded }?.let { MapStyler.setBuildings3d(it, up); eye = up }
         return now
     }
 

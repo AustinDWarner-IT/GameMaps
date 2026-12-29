@@ -85,6 +85,7 @@ object NavState {
     private var tripTop = 0.0
     private var tripLast: Location? = null
     private var arrivedFired = false
+    private var stopsMade = 0
     /** Traffic spots already announced (by location, so route refreshes don't repeat them). */
     private val announcedTraffic = HashSet<String>()
 
@@ -402,7 +403,7 @@ object NavState {
         destination = dest
         _stops.value = emptyList()
         tripStartMs = System.currentTimeMillis(); tripMeters = 0.0; tripTop = 0.0
-        tripLast = _location.value; arrivedFired = false
+        tripLast = _location.value; arrivedFired = false; stopsMade = 0
         arrivalJob?.cancel(); arrivalJob = null; justArrived = false
         announcedTraffic.clear()
         announcedIncidents.clear()
@@ -432,6 +433,56 @@ object NavState {
         setRoute(fresh)
         return (((arrivalEpochMs - oldArrival) / 60_000.0).coerceAtLeast(0.0)).let { Math.round(it).toInt() }
     }
+
+    /**
+     * Visit the stops in exactly this order (then the destination). Re-routes from where you are.
+     * Use it to reorder mid-trip: gas first, then the mall, then home.
+     */
+    suspend fun setStops(order: List<Place>) {
+        val dest = destination ?: error("Start a route first")
+        val here = _location.value?.toPoint() ?: error("No GPS fix yet")
+        val fresh = routeFrom(here, dest, order.map { it.point })
+        _stops.value = order
+        setRoute(fresh)
+    }
+
+    /** Move stop [index] earlier (-1) or later (+1) in the trip. */
+    suspend fun moveStop(index: Int, delta: Int) {
+        val list = _stops.value.toMutableList()
+        val to = index + delta
+        if (index !in list.indices || to !in list.indices) return
+        list.add(to, list.removeAt(index))
+        setStops(list)
+    }
+
+    suspend fun removeStop(index: Int) {
+        val list = _stops.value.toMutableList()
+        if (index !in list.indices) return
+        list.removeAt(index)
+        setStops(list)
+    }
+
+    /**
+     * Make stop [index] where the trip ends. The old destination becomes the last stop before it,
+     * so nothing is lost (remove it if you don't need it anymore).
+     */
+    suspend fun makeFinal(index: Int) {
+        val list = _stops.value.toMutableList()
+        val oldDest = destination ?: return
+        if (index !in list.indices) return
+        val newFinal = list.removeAt(index)
+        list.add(Place(destinationName ?: "Previous destination", "", oldDest, null))
+        val here = _location.value?.toPoint() ?: error("No GPS fix yet")
+        val fresh = routeFrom(here, newFinal.point, list.map { it.point })
+        destination = newFinal.point
+        destinationName = newFinal.name
+        _stops.value = list
+        minDestM = Double.MAX_VALUE
+        setRoute(fresh)
+    }
+
+    /** Final destination as a place (for stop lists). */
+    fun destinationPlace(): Place? = destination?.let { Place(destinationName ?: "Destination", "", it, null) }
 
     /** Drop the next stop and head straight on. */
     suspend fun skipStop() {
@@ -845,6 +896,7 @@ object NavState {
             if (distanceM(here, stop.point) < 60) {
                 _stops.value = _stops.value.drop(1)
                 _eta.value = formatEta(r)
+                stopsMade++
                 _alerts.tryEmit("Reached ${stop.name}")
             }
         }
@@ -865,7 +917,7 @@ object NavState {
         val arrived = arrivedFired || toDest < 30 ||
             (passed && loc.speed < 5f) || (stepIndex == r.steps.lastIndex && d < 30)
         _turnAt.value = signalAtTurn(r) // before the instruction, so voice and cards have it in time
-        _instruction.value = if (arrived) "Arrived" else r.steps[stepIndex].text
+        _instruction.value = if (arrived) "Arrived at ${destinationName ?: "your destination"}" else r.steps[stepIndex].text
         if (arrived && !arrivedFired) {
             arrivedFired = true
             if (walking) {
@@ -877,11 +929,12 @@ object NavState {
             }
             val now = System.currentTimeMillis()
             val trip = TripSummary(destinationName, now - tripStartMs, tripMeters, tripTop,
-                cameraCount()?.takeIf { it.complete }?.passed, endedAt = now)
+                cameraCount()?.takeIf { it.complete }?.passed, endedAt = now, stops = stopsMade)
             Stats.record(trip)
             Replays.save(trail.finish(trip, now))
             Parking.save(here, auto = true)
             _arrived.tryEmit(trip)
+            _alerts.tryEmit("Arrived at ${destinationName ?: "your destination"}")
             // Show "Arrived" briefly, then drop the route, trail and guidance: back to free drive.
             justArrived = true
             arrivalJob?.cancel()
@@ -896,7 +949,7 @@ object NavState {
         checkOffRoute(loc, raw, r)
     }
 
-    private const val ARRIVED_SHOW_MS = 4_000L
+    private const val ARRIVED_SHOW_MS = 6_000L
 
     /** Clear the finished route for good (no undo). */
     fun finishArrival() {
@@ -918,8 +971,9 @@ object NavState {
         lastOffCheckMs = now
         if (gpsUnsettled()) { offRouteCount = 0; wrongWayCount = 0; parallelSinceMs = 0L; return }
 
-        val pr = Geo.project(raw.latitude(), raw.longitude(), r.points,
-            (routeIndex - 5).coerceAtLeast(0), (routeIndex + 80).coerceAtMost(r.points.size - 1))
+        val pr = Geo.projectDirected(raw.latitude(), raw.longitude(), r.points,
+            (routeIndex - 5).coerceAtLeast(0), (routeIndex + 80).coerceAtMost(r.points.size - 1),
+            heading.toDouble(), loc.speed.toDouble())
         val off = (pr?.distanceM ?: distanceToLineM(raw, r.points)) > OFF_ROUTE_M
         offRouteCount = if (off) offRouteCount + 1 else 0
 
@@ -947,8 +1001,11 @@ object NavState {
     private fun trackProgress(here: Point, r: Route) {
         if (r.points.size < 2) return
         // Search a window around the last index (fast, and can't jump to a far loop of the route).
-        routeIndex = nearestIndex(r.points, here, (routeIndex - 5).coerceAtLeast(0),
-            (routeIndex + 80).coerceAtMost(r.points.size))
+        // Heading-aware so a turnaround or a return leg beside you doesn't steal your position.
+        val sp = (_location.value?.speed ?: 0f).toDouble()
+        routeIndex = Geo.projectDirected(here.latitude(), here.longitude(), r.points,
+            (routeIndex - 3).coerceAtLeast(0), (routeIndex + 80).coerceAtMost(r.points.size - 1),
+            heading.toDouble(), sp)?.let { pr -> if (pr.t > 0.5) pr.index + 1 else pr.index } ?: routeIndex
         val i = routeIndex
         routeAtM = dev.austin.gamemaps.map.RouteTrim.locate(r.points, here, i.coerceAtMost(r.points.size - 2))
             ?.let { metersAt(r, it) } ?: r.cumulativeM[i]
@@ -1069,6 +1126,9 @@ object NavState {
      */
     private fun reroute(from: Point) {
         val dest = destination ?: return
+        val was = _route.value
+        // Ended, or you changed the stops or destination while this was being worked out: that one wins.
+        fun outdated() = destination !== dest || _route.value !== was
         reroutingBusy = true
         lastRerouteMs = android.os.SystemClock.elapsedRealtime()
         _rerouting.value = true
@@ -1094,16 +1154,20 @@ object NavState {
                     }
                     // A weak signal can hang for half a minute, long past the next turn: don't wait for it.
                     val quick = ask?.let { a -> withTimeoutOrNull(REROUTE_WAIT_MS) { runCatching { a.await() }.getOrNull() } }
+                    if (outdated()) { ask?.cancel(); return@launch }
                     if (quick != null) { signalWait?.cancel(); signalWait = null; setRoute(quick) }
                     else {
                         val back = rejoin(start, dir)
-                        if (destination !== dest) return@launch // ended meanwhile
+                        if (outdated()) { ask?.cancel(); return@launch }
                         if (back != null) {
                             ask?.cancel()
                             setRoute(back)
                             if (signalWait == null) _alerts.tryEmit("No signal. Using the saved map to get you back on route")
                             waitForSignal()
-                        } else setRoute((ask ?: error("No signal and no saved map here")).await())
+                        } else {
+                            val late = (ask ?: error("No signal and no saved map here")).await()
+                            if (!outdated()) setRoute(late)
+                        }
                     }
                 }
             } catch (_: Exception) {

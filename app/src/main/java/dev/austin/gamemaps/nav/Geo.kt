@@ -86,6 +86,37 @@ object Geo {
     }
 
     /**
+     * Where you are on a route that may double back on itself (turnarounds, U-turns, a return leg on
+     * the parallel frontage road). Plain nearest-point picks whichever leg is closest and the vehicle
+     * jumps to the wrong one. Here a segment also has to point the way you're driving (when moving),
+     * and legs further along the route than where you were cost a little extra, so progress stays
+     * continuous. [from] should be your last known segment.
+     */
+    fun projectDirected(
+        lat: Double, lon: Double, line: List<Point>, from: Int, to: Int,
+        heading: Double?, speed: Double,
+    ): Projection? {
+        if (line.size < 2) return null
+        val a0 = from.coerceIn(0, line.size - 2)
+        val b0 = to.coerceIn(a0 + 1, line.size - 1)
+        val useHeading = heading != null && speed > 2.0
+        var best: Projection? = null
+        var bestScore = Double.MAX_VALUE
+        var ahead = 0.0 // meters of route between [from] and this segment
+        for (i in a0 until b0) {
+            val p = project(lat, lon, line, i, i + 1) ?: continue
+            var score = p.distanceM + ahead * 0.04
+            if (useHeading) {
+                val diff = kotlin.math.abs(angleDiff(heading!!, p.bearing))
+                score += if (diff > 100) 120.0 else diff * 0.25
+            }
+            if (score < bestScore) { bestScore = score; best = p }
+            ahead += distance(line[i], line[i + 1])
+        }
+        return best
+    }
+
+    /**
      * Walk [meters] forward along [line] from segment [index] at fraction [t].
      * Returns (lat, lon, bearing, newIndex, newT) or null past the end.
      */

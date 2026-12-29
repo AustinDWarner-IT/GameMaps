@@ -88,9 +88,16 @@ object Voice : TextToSpeech.OnInitListener {
         }
     }
 
+    private var lastSaid = ""
+    private var lastSaidMs = 0L
+
     fun say(text: String) {
         val t = tts ?: return
         if (!ready || !Settings.voice.value) return
+        // "Arrived at …" comes both as the instruction and as a banner: don't cut it off to repeat it.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (text == lastSaid && now - lastSaidMs < 3_000) return
+        lastSaid = text; lastSaidMs = now
         audio.requestAudioFocus(focus)
         t.speak(text.replace("…", ""), TextToSpeech.QUEUE_FLUSH, null, "nav")
     }

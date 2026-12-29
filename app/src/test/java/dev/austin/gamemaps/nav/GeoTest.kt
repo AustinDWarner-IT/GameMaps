@@ -38,4 +38,21 @@ class GeoTest {
         assertEquals(90.0, a[2], 0.5)
         assertEquals(200.0, Geo.distance(line[1].latitude(), line[1].longitude(), a[0], a[1]), 1.0)
     }
+
+    // A turnaround: north 500 m, U-turn, back south on a parallel lane 15 m east.
+    private val uTurn = listOf(
+        Point.fromLngLat(-96.80, 32.780),
+        Point.fromLngLat(-96.80, 32.7845),
+        Point.fromLngLat(-96.79984, 32.7845),
+        Point.fromLngLat(-96.79984, 32.780),
+    )
+
+    @Test fun headingPicksTheRightLegOfATurnaround() {
+        // Halfway down, between the two lanes (slightly closer to the northbound one).
+        val lat = 32.78225; val lon = -96.79993
+        val south = Geo.projectDirected(lat, lon, uTurn, 0, uTurn.lastIndex, heading = 180.0, speed = 15.0)
+        assertEquals(2, south!!.index)
+        val north = Geo.projectDirected(lat, lon, uTurn, 0, uTurn.lastIndex, heading = 0.0, speed = 15.0)
+        assertEquals(0, north!!.index)
+    }
 }

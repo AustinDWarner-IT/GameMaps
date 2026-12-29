@@ -1,6 +1,10 @@
 package dev.austin.gamemaps.map
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
+import androidx.core.content.ContextCompat
+import dev.austin.gamemaps.R
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -13,6 +17,7 @@ import dev.austin.gamemaps.settings.Settings
  */
 enum class Vehicle(val label: String) {
     ARROW("Arrow"),
+    BLACKOUT_TRUCK("Blacked-out pickup"),
     TRUCK("Pickup truck"),
     SEDAN("Sedan"),
     SUV("SUV"),
@@ -26,8 +31,9 @@ enum class Vehicle(val label: String) {
 
 object VehicleArt {
     /** Marker bitmap for [v] in [theme], nose pointing up. */
-    fun bitmap(v: Vehicle, theme: MapTheme, density: Float): Bitmap {
+    fun bitmap(ctx: Context, v: Vehicle, theme: MapTheme, density: Float): Bitmap {
         if (v == Vehicle.ARROW) return ThemeArt.playerArrow(theme, density)
+        if (v == Vehicle.BLACKOUT_TRUCK) return blackoutTruck(ctx, theme, density)
         // Width x length in dp.
         val (wDp, hDp) = when (v) {
             Vehicle.TRUCK -> 19f to 40f
@@ -35,7 +41,7 @@ object VehicleArt {
             Vehicle.SEDAN -> 16f to 32f
             Vehicle.SPORTS -> 16f to 30f
             Vehicle.MOTORCYCLE -> 9f to 24f
-            Vehicle.ARROW -> 26f to 26f
+            Vehicle.ARROW, Vehicle.BLACKOUT_TRUCK -> 26f to 26f
         }
         val pad = 3 * density
         val w = wDp * density; val h = hDp * density
@@ -90,8 +96,35 @@ object VehicleArt {
                 body(RectF(w * 0.1f, h * 0.2f, w * 0.9f, h * 0.8f), w * 0.4f)
                 c.drawLine(-w * 0.3f, h * 0.26f, w * 1.3f, h * 0.26f, stroke) // handlebars
             }
-            Vehicle.ARROW -> Unit
+            Vehicle.ARROW, Vehicle.BLACKOUT_TRUCK -> Unit
         }
+        return bmp
+    }
+
+    /**
+     * Detailed gloss-black crew-cab pickup (res/drawable/vehicle_blackout_truck.xml): LED C-shaped
+     * headlights, tinted glass, ribbed bed, wraparound taillights. A soft glow in the theme's arrow
+     * color goes around it so a black truck still stands out on dark maps.
+     */
+    private fun blackoutTruck(ctx: Context, theme: MapTheme, density: Float): Bitmap {
+        val art = ContextCompat.getDrawable(ctx, R.drawable.vehicle_blackout_truck)!!
+        val w = 22f * density; val h = w * 240f / 100f
+        val pad = 6f * density
+        val bmp = Bitmap.createBitmap((w + 2 * pad).toInt(), (h + 2 * pad).toInt(), Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.translate(pad, pad)
+        val body = RectF(w * 0.08f, h * 0.012f, w * 0.92f, h * 0.988f)
+        val r = w * 0.12f
+        // Drop shadow, then the theme-colored glow outline.
+        c.drawRoundRect(RectF(body).apply { offset(1.2f * density, 2.4f * density) }, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x66000000; maskFilter = BlurMaskFilter(3f * density, BlurMaskFilter.Blur.NORMAL)
+        })
+        c.drawRoundRect(body, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.arrowFill; alpha = 150; style = Paint.Style.STROKE; strokeWidth = 2.2f * density
+            maskFilter = BlurMaskFilter(2.2f * density, BlurMaskFilter.Blur.NORMAL)
+        })
+        art.setBounds(0, 0, w.toInt(), h.toInt())
+        art.draw(c)
         return bmp
     }
 }
